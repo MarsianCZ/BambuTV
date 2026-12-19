@@ -1,0 +1,15 @@
+.venv/
+.python/
+.uv-cache/
+venv/
+__pycache__/
+*.py[cod]
+Tools/*.local.json
+Tools/captures/
+Tools/output/
+Tools/*.capture.jsonl
+Tools/*.mp4
+Tools/*.jpg
+Tools/*.png
+Tools/*.pem
+Tools/*.crt
