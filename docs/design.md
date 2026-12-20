@@ -110,8 +110,10 @@ The access code and serial number above are placeholders; a real connection URI 
 
 ### Camera
 
+- On the X2D, verify the separate **LAN Only Liveview** setting. It may be required to expose the local RTSPS stream even when LAN access is enabled; this is reported by the [Home Assistant Bambu Lab setup guide](https://docs.page/greghesp/ha-bambulab/setup) and an [X2D community investigation](https://github.com/ClusterM/open-bamboo-networking/issues/105). The user reports it is enabled on the target. Camera TLS, Digest authentication, and H.264 media delivery have been verified at the configured endpoint; the diagnostic now skips leading interleaved frames. Endpoint identity and decoded playback remain open.
+- Preserve remote access through Bambu Handy, including its camera feed. LAN Only Liveview is distinct from the printer-wide LAN Only mode: the Home Assistant guide reports that it enables local RTSP without disabling remote camera access. Do not require printer-wide LAN Only mode; verify this coexistence on the target firmware.
 - Test whether the candidate RTSPS stream is available and what codecs, authentication and transport it uses.
-- Determine whether a standard Android video player can handle the actual stream, including TLS and authentication, or whether a dedicated client is needed.
+- Determine whether a standard Android video player can handle the actual stream, including TLS and authentication, or whether a dedicated client is needed. The development host's VLC 3.0.24 log reports no access module for `rtsps`, so that build cannot serve as the decoder test; evaluate a decoder with verified RTSPS support.
 - Keep camera/video errors and lifecycle separate from MQTT. Telemetry should continue when video is interrupted or not displayed.
 - Release video resources when no longer needed, and recover gracefully from network interruptions and screen changes.
 - Measure startup time, latency, frame stability and concurrent access with the printer's normal companion applications before choosing the video implementation.
@@ -135,7 +137,7 @@ The access code and serial number above are placeholders; a real connection URI 
 | Asynchronous processing | Kotlin Coroutines, Flow / StateFlow |
 | MQTT | Evaluate HiveMQ MQTT Client or another compatible MQTT client |
 | JSON | kotlinx.serialization |
-| Video | Evaluate AndroidX Media3, dedicated RTSP client or LibVLC; decide after hardware tests |
+| Video | Evaluate AndroidX Media3 or a dedicated RTSPS client after hardware tests; VLC 3.0.24 on the development host does not recognize `rtsps` |
 | Preferences and configuration | Jetpack DataStore; Android Keystore-backed credential encryption |
 | Persistence | Room if/when history or other structured persistent data is needed |
 | Dependency injection | Hilt, subject to project setup and dependency compatibility |
@@ -198,14 +200,18 @@ Before building the full application:
 
 - [x] Create read-only Python diagnostics for TCP/TLS, MQTT reports, RTSPS camera, concurrent sessions and synthetic telemetry/security tests.
 - [x] Run a credential-free TCP/TLS probe against the configured LAN address and record certificate/port observations.
-- [ ] Run the diagnostics on the development machine and against the actual X2D; record firmware, access mode and observed behavior in `docs/connectivity-findings.md`.
-- [x] Establish a verified certificate trust path for the configured MQTT endpoint using the installed Bambu Studio CA file and serial-based hostname validation. This does not yet verify the printer model or firmware.
+- [x] Run TCP/TLS, MQTT, camera and concurrent diagnostics against the configured LAN endpoint and record observations in `docs/connectivity-findings.md` (concurrent camera success is user-reported).
+- [ ] Independently confirm that the configured endpoint is the target X2D.
+- [x] Establish verified certificate trust paths for the configured MQTT and camera endpoints using the Bambu Studio root, the observed N6-V2 intermediate where needed, and serial-based hostname validation. This does not verify the printer model, firmware, or stream compatibility.
 
-- [ ] Determine the printer's local access settings and required authentication.
-- [x] Connect from the development laptop to MQTT using the available credentials (the user reports success; no sanitized subscription or payload details were shared).
-- [ ] Capture sanitized status reports while idle and printing, including progress, temperatures, layers and AMS where available; investigate initial snapshots and incremental updates.
-- [ ] Verify whether the proposed camera endpoint works, identify actual stream characteristics and test video playback.
-- [ ] Verify MQTT and video can run concurrently; test interruption/reconnection and coexistence with normal printer apps.
+- [ ] Verify the printer's local access settings and required authentication on-device (the user reports firmware `01.03.00.00`, LAN access with a passcode, and LAN Only Liveview enabled; settings have not been independently inspected).
+- [x] Connect from the development laptop to MQTT using the available credentials (a user-run authenticated subscription received reports from the configured endpoint on 2026-12-20).
+- [x] Capture sanitized status reports during an active print and after printing, including progress, temperatures, layers and AMS where available (captures recorded as `printing.jsonl` and `idle.jsonl`; the latter showed `FINISH`).
+- [ ] Observe a literal `IDLE` state and establish complete initial-snapshot and incremental-update behavior; the report-only captures do not request a full snapshot.
+- [x] Verify the proposed RTSPS endpoint and authentication and identify the stream codec and transport (H.264 over interleaved TCP; resolution and frame rate are not advertised in SDP).
+- [ ] Test decoded video playback on the development machine and the target TV.
+- [x] Run the MQTT and camera diagnostics concurrently for 600 seconds on the configured endpoint (success reported by the user; the sanitized concurrent capture contains MQTT reports).
+- [ ] Test interruption/reconnection and coexistence with normal printer apps, including Bambu Handy liveview over mobile data outside the LAN.
 - [ ] Record findings and select compatible Android libraries based on actual results. If local access is restricted, revisit the connectivity design before proceeding.
 
 ### Milestone 1 — native application skeleton and simulated dashboard
@@ -231,7 +237,7 @@ Prioritize based on actual usage: printer controls, notifications, PiP, expanded
 
 | Topic | Question / decision criterion |
 | --- | --- |
-| X2D LAN access | Which access mode, credentials, firmware features and authorization restrictions apply? |
+| X2D LAN access | Which access mode, firmware settings (including LAN Only Liveview) and authorization restrictions apply? |
 | Telemetry schema | What reports and capabilities are actually exposed, and how is a complete initial state obtained? |
 | Video | Which endpoint, codec and TLS/authentication implementation work on both emulator and real TV? |
 | SDK and dependencies | Which Android versions and library versions are supported by the target TV and ARM64 development setup? |

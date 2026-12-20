@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import ssl
+import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -19,43 +22,96 @@ class PreviewUnavailableError(RuntimeError):
     """The optional VLC preview cannot be initialized or completed."""
 
 
+def _resolved_addresses(host: str) -> set[str]:
+    try:
+        return {result[4][0] for result in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except OSError:
+        return set()
+
+
 class VLCPreview:
     """Optional in-process libVLC preview; credentials are passed through its API."""
 
-    def __init__(self, host: str, port: int, path: str, scheme: str, username: str, password: str, ca_file: str | None = None) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        path: str,
+        scheme: str,
+        username: str,
+        password: str,
+        ca_file: str | None = None,
+    ) -> None:
+        self._trust_directory: tempfile.TemporaryDirectory | None = None
+        self.instance = None
+        self.player = None
+        self.media = None
         try:
             import vlc
         except ImportError:
             raise RuntimeError("python-vlc is missing. Install Tools/requirements.txt and the native VLC ARM64 player.") from None
         except OSError:
             raise PreviewUnavailableError("libVLC could not be loaded. Install a native VLC build matching Python's architecture.") from None
-        self.vlc = vlc
-        instance_options = ["--quiet", "--no-video-title-show"]
-        if ca_file:
-            instance_options.append(f"--tls-ca-file={ca_file}")
-        self.instance = vlc.Instance(*instance_options)
-        if self.instance is None:
-            raise PreviewUnavailableError("libVLC could not be initialized. Check that the native VLC installation matches Python's architecture.")
-        self.player = self.instance.media_player_new()
-        self.media = self.instance.media_new_location(f"{scheme}://{host}:{port}{path}")
-        # Set the actual values in libVLC's in-process API; never put them in a child process command line or URL.
-        self.media.add_option(f":rtsp-user={username}")
-        self.media.add_option(f":rtsp-pwd={password}")
-        self.player.set_media(self.media)
-        self.started_at = time.monotonic()
+        try:
+            self.vlc = vlc
+            instance_options = ["--quiet", "--no-video-title-show"]
+            if ca_file:
+                # libVLC 3.0 accepts trusted certificates from a directory.
+                # Keep the trust material temporary and limit it to this instance.
+                self._trust_directory = tempfile.TemporaryDirectory(prefix="bambutv-vlc-trust-")
+                trust_file = Path(self._trust_directory.name) / "trusted-ca-bundle.pem"
+                ca_bytes = Path(ca_file).read_bytes()
+                if b"-----BEGIN CERTIFICATE-----" not in ca_bytes:
+                    ca_bytes = ssl.DER_cert_to_PEM_cert(ca_bytes).encode("ascii")
+                trust_file.write_bytes(ca_bytes)
+                instance_options.extend((
+                    f"--gnutls-dir-trust={self._trust_directory.name}",
+                    "--no-gnutls-system-trust",
+                ))
+            self.instance = vlc.Instance(*instance_options)
+            if self.instance is None:
+                if self._trust_directory:
+                    raise PreviewUnavailableError("libVLC could not initialize with the temporary GnuTLS trust directory. Check that this VLC build includes GnuTLS TLS support.")
+                raise PreviewUnavailableError("libVLC could not be initialized. Check that the native VLC installation matches Python's architecture.")
+            self.player = self.instance.media_player_new()
+            self.media = self.instance.media_new_location(f"{scheme}://{host}:{port}{path}")
+            # Set the actual values in libVLC's in-process API; never put them in a child process command line or URL.
+            self.media.add_option(f":rtsp-user={username}")
+            self.media.add_option(f":rtsp-pwd={password}")
+            # The printer's verified stream uses RTP interleaved over RTSP/TCP.
+            self.media.add_option(":rtsp-tcp")
+            self.player.set_media(self.media)
+            self.started_at = time.monotonic()
+        except Exception:
+            self.close()
+            raise
 
     def start(self, timeout: float = 15.0) -> float | None:
         if self.player.play() == -1:
-            raise RuntimeError("libVLC could not start camera playback.")
+            raise RuntimeError("libVLC rejected the playback start request.")
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             state = self.player.get_state()
             if state == self.vlc.State.Playing:
                 return round(time.monotonic() - self.started_at, 3)
             if state in (self.vlc.State.Error, self.vlc.State.Ended):
-                break
+                raise RuntimeError(f"libVLC entered {self._state_name(state)} during preview startup.")
             time.sleep(0.1)
-        raise RuntimeError("libVLC did not reach a playing state before the preview timeout.")
+        raise RuntimeError(f"libVLC did not reach Playing before the preview timeout (state: {self._state_name()}).")
+
+    def wait_until(self, deadline: float, stopped: threading.Event) -> None:
+        while not stopped.is_set() and time.monotonic() < deadline:
+            state = self.player.get_state()
+            if state in (self.vlc.State.Error, self.vlc.State.Ended):
+                raise RuntimeError(f"libVLC preview stopped in {self._state_name(state)} state.")
+            stopped.wait(min(0.25, max(0, deadline - time.monotonic())))
+
+    def _state_name(self, state: Any | None = None) -> str:
+        current = self.player.get_state() if state is None else state
+        for name in ("NothingSpecial", "Opening", "Buffering", "Playing", "Paused", "Stopped", "Ended", "Error"):
+            if current == getattr(self.vlc.State, name):
+                return name
+        return str(current)
 
     def video_size(self) -> str:
         try:
@@ -73,12 +129,19 @@ class VLCPreview:
 
     def close(self) -> None:
         try:
-            self.player.stop()
-            self.player.release()
-            self.media.release()
-            self.instance.release()
+            if self.player:
+                self.player.stop()
+                self.player.release()
+            if self.media:
+                self.media.release()
+            if self.instance:
+                self.instance.release()
         except Exception:
             pass
+        finally:
+            if self._trust_directory:
+                self._trust_directory.cleanup()
+                self._trust_directory = None
 
 
 def run_camera(
@@ -127,13 +190,27 @@ def run_camera(
                 print(f"  {key.replace('_', ' ')}: {value}", flush=True)
 
             if preview:
+                preview_host = host
                 if scheme == "rtsps" and tls_server_name and tls_server_name != host:
-                    raise PreviewUnavailableError("VLC preview cannot yet use a separate TLS server name; the RTSP probe remains available.")
-                viewer = VLCPreview(host, port, path, scheme, "bblp", password, ca_file)
+                    host_addresses = _resolved_addresses(host)
+                    name_addresses = _resolved_addresses(tls_server_name)
+                    if not host_addresses or name_addresses != host_addresses:
+                        raise PreviewUnavailableError(
+                            "VLC needs the certificate name to resolve to the configured printer address. "
+                            "Add a local DNS or hosts entry for the printer name, then retry."
+                        )
+                    preview_host = tls_server_name
+                # The Python preflight session has already verified RTSP setup.
+                # Release it before VLC opens its own session to avoid competing
+                # with the preview for a camera that permits only one session.
+                camera.close()
+                camera = None
+                viewer = VLCPreview(preview_host, port, path, scheme, "bblp", password, ca_file)
                 try:
                     elapsed = viewer.start()
-                except Exception:
-                    raise PreviewUnavailableError("libVLC could not start this camera stream.") from None
+                except Exception as exc:
+                    detail = redact_text(str(exc), (password, host, tls_server_name or "", "bblp"))
+                    raise PreviewUnavailableError(f"libVLC preview startup failed: {detail}") from None
                 print(f"VLC preview started in {elapsed}s; video size: {viewer.video_size()}.", flush=True)
                 if capture_frame:
                     try:
@@ -141,15 +218,23 @@ def run_camera(
                     except Exception:
                         raise PreviewUnavailableError("libVLC could not save a rendered frame.") from None
                     print(f"Saved one local frame to {capture_frame}.", flush=True)
+                try:
+                    viewer.wait_until(end, stopped)
+                except Exception as exc:
+                    detail = redact_text(str(exc), (password, host, tls_server_name or "", "bblp"))
+                    raise PreviewUnavailableError(f"libVLC preview ended unexpectedly: {detail}") from None
+                break
 
             stream_seconds = max(0.1, min(5.0, end - time.monotonic()))
+            first_media_sample = True
             while not stopped.is_set() and time.monotonic() < end:
                 stats = camera.read_media(stream_seconds)
                 if stats["packets"]:
-                    print(
-                        f"Camera media: {stats['packets']} interleaved RTP packets, {stats['media_bytes']} bytes; "
-                        f"first-packet startup {stats['startup_seconds']}s.", flush=True,
-                    )
+                    message = f"Camera media: {stats['packets']} interleaved RTP packets, {stats['media_bytes']} bytes"
+                    if first_media_sample and stats["startup_seconds"] is not None:
+                        message += f"; first-packet startup {stats['startup_seconds']}s"
+                    print(message + ".", flush=True)
+                    first_media_sample = False
                 else:
                     raise ConnectionError("Camera session returned no interleaved RTP packets during the observation window.")
                 stream_seconds = max(0.1, min(5.0, end - time.monotonic()))

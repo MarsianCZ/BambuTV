@@ -22,7 +22,7 @@ The initial release will focus on monitoring a single printer. Printer controls,
 
 ## Project status
 
-Planning and technical feasibility phase. Python connectivity diagnostic tools are available in [Tools](Tools/README.md); no Android application code has been implemented. TCP and validated TLS reachability were confirmed at the configured LAN endpoint, but its printer model is not independently confirmed and local telemetry and live video remain unverified.
+Planning and technical feasibility phase. Python connectivity diagnostic tools are available in [Tools](Tools/README.md); no Android application code has been implemented. Authenticated MQTT reports and H.264 camera media delivery over validated RTSPS were verified at the configured LAN endpoint. Its printer model and complete telemetry behavior remain unverified, and decoded video playback has not been tested.
 
 ## License
 

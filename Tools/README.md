@@ -45,6 +45,14 @@ The saved peer certificate is a leaf certificate, not necessarily a CA. Do not u
 
 The printer certificate has no subject alternative name; its common name is the printer serial. The tools therefore use `serial` as the TLS server name by default while still connecting TCP to `host`. You can override this with `tls_server_name`. Keep the credential-free `check_connection.py` check passing before running MQTT. Do not disable TLS validation or trust a raw fingerprint by itself.
 
+For the configured X2D, the installed `printer.cer` root alone validates MQTT on port `8883`, but the camera service on port `322` sends only the leaf certificate. An inspection-only handshake on `8883` supplied the missing `BBL Device CA N6-V2` intermediate; it was verified against the installed `BBL CA2 RSA` root. A temporary root-plus-intermediate bundle is available as the Git-ignored `Tools/captures/camera-ca-bundle.pem` for local camera diagnostics:
+
+```powershell
+.\.venv\Scripts\python.exe Tools\camera_test.py --config Tools\printer.local.json --ca-file Tools\captures\camera-ca-bundle.pem --duration 60
+```
+
+The bundle is specific to the configured endpoint and remains local. Do not trust the printer leaf certificate as a permanent CA or disable TLS validation. If the bundle is missing, obtain and verify the issuing intermediate before probing the camera. For VLC preview, the tool supplies this CA bundle through a temporary GnuTLS trust directory and leaves VLC's normal certificate and hostname checks enabled. If the printer's certificate name differs from its LAN address, configure local DNS or a hosts entry so the certificate name resolves to the same LAN address; libVLC uses the URL host for both connection and TLS hostname validation.
+
 The optional plaintext `rtsp` mode refuses to send the access code unless `--allow-plaintext-credentials` is explicitly supplied. Prefer RTSPS.
 
 ## Usage
@@ -63,7 +71,7 @@ Subscribe to telemetry; Ctrl+C stops the default continuous run:
 $bambuCa = Join-Path $env:ProgramFiles 'Bambu Studio\resources\cert\printer.cer'
 python Tools\mqtt_monitor.py --config Tools\printer.local.json --ca-file $bambuCa
 python Tools\mqtt_monitor.py --host printer.local --serial YOUR_PRINTER_SERIAL --raw --duration 60
-python Tools\mqtt_monitor.py --host printer.local --serial YOUR_PRINTER_SERIAL --capture Tools\captures\idle.jsonl
+python Tools\mqtt_monitor.py --host printer.local --serial YOUR_PRINTER_SERIAL --capture Tools\captures\capture.jsonl
 ```
 
 The human-readable mode prints candidate field labels and all observed JSON leaf paths. It compares each message's path set with prior reports to flag subset-like updates or newly seen fields, but does not claim that any message is a complete snapshot. These labels help find the X2D's actual schema; a label match does not establish that the field has stable semantics. Paho restores the subscription after reconnect, with bounded reconnect delay. The monitor subscribes only to reports. It does not publish a request for a full snapshot, so the first values available depend on the printer's broker behavior.
@@ -74,15 +82,16 @@ Probe and observe the camera; default observation is 30 seconds:
 python Tools\camera_test.py --host printer.local --duration 60
 python Tools\camera_test.py --host printer.local --preview --duration 60
 python Tools\camera_test.py --host printer.local --preview --capture-frame Tools\captures\frame.jpg
+.\.venv\Scripts\python.exe Tools\camera_test.py --config Tools\printer.local.json --ca-file Tools\captures\camera-ca-bundle.pem --preview --duration 60
 ```
 
-The camera probe validates TLS, performs RTSP `DESCRIBE`, `SETUP` and `PLAY`, reads interleaved RTP over TCP, reports SDP-advertised codec/resolution/frame rate, records startup to the first media packet and retries interrupted sessions. Some cameras do not advertise every video property in SDP; VLC may report the rendered frame size when preview is enabled. Preview uses a second read-only camera session. The probe currently requires RTSP-over-TCP and reports when the endpoint only supports another transport.
+The camera probe validates TLS, performs RTSP `DESCRIBE`, `SETUP` and `PLAY`, skips complete interleaved frames received before an RTSP status line, and reads interleaved RTP over TCP. It reports SDP-advertised codec/resolution/frame rate and first-packet startup once per session, then prints packet counts in five-second windows. Some cameras do not advertise every video property in SDP; VLC may report the rendered frame size when preview is enabled. For preview, the probe closes its preflight RTSP session before libVLC opens its own read-only session and explicitly requests RTP over RTSP/TCP. The CA bundle is passed to the libVLC instance through a temporary GnuTLS trust directory and removed when preview closes. The probe also requires the certificate name to resolve to the configured LAN address because libVLC uses the URL host for both connection and hostname validation. The probe currently requires RTSP-over-TCP and reports when the endpoint only supports another transport.
 
 Test telemetry and camera at the same time:
 
 ```powershell
 python Tools\concurrent_test.py --host printer.local --serial YOUR_PRINTER_SERIAL --duration 600
-python Tools\concurrent_test.py --config Tools\printer.local.json --duration 1800 --capture Tools\captures\concurrent.jsonl
+.\.venv\Scripts\python.exe Tools\concurrent_test.py --config Tools\printer.local.json --ca-file Tools\captures\camera-ca-bundle.pem --duration 1800 --capture Tools\captures\concurrent.jsonl
 ```
 
 MQTT and camera connections reconnect independently. Output records each connection's interruptions and retries so you can compare telemetry continuity during a camera outage. Long-running stability still needs a live test on the target printer.
@@ -103,6 +112,8 @@ MQTT and camera connections reconnect independently. Output records each connect
 - **Camera 401:** the access code may be wrong, or the camera may use different authentication. The diagnostic reports the observed RTSP challenge scheme.
 - **No SDP details:** some endpoints omit codec dimensions or frame rate. Try `--preview` to let VLC expose decoded video size, and record unknown properties rather than guessing.
 - **VLC unavailable:** check that the native VLC ARM64 build matches the Python process architecture and that libVLC is discoverable. Protocol probing works without VLC.
+- **VLC does not recognize RTSPS:** if the log says no access module matched `rtsps`, that VLC build cannot open this TLS URL. Use a decoder build with RTSPS support. Keep the `rtsps` scheme; changing it to plaintext `rtsp` would expose the access code.
+- **Invalid RTSP response:** the camera probe skips complete leading interleaved frames before parsing an RTSP status line. If the response is still invalid, it prints a short redacted status-line preview. Share that diagnostic line without adding the access code or raw traffic captures.
 
 ## Test
 

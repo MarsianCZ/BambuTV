@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+from .security import redact_text
 from .tls import make_tls_context
 
 
@@ -132,7 +133,26 @@ class RTSPClient:
 
     def _read_response(self) -> RTSPResponse:
         assert self.sock is not None
-        while b"\r\n\r\n" not in self.buffer:
+        while True:
+            # Some printer responses begin with an already-interleaved RTP
+            # packet before the RTSP status line. Consume complete `$` frames
+            # first so their payload cannot be mistaken for response headers.
+            if self.buffer.startswith(b"$"):
+                while len(self.buffer) < 4:
+                    chunk = self.sock.recv(4096)
+                    if not chunk:
+                        raise ConnectionError("Camera closed during an interleaved RTSP frame.")
+                    self.buffer.extend(chunk)
+                frame_size = 4 + int.from_bytes(self.buffer[2:4], "big")
+                while len(self.buffer) < frame_size:
+                    chunk = self.sock.recv(4096)
+                    if not chunk:
+                        raise ConnectionError("Camera closed during an interleaved RTSP frame.")
+                    self.buffer.extend(chunk)
+                del self.buffer[:frame_size]
+                continue
+            if b"\r\n\r\n" in self.buffer:
+                break
             chunk = self.sock.recv(4096)
             if not chunk:
                 raise ConnectionError("Camera closed the RTSP connection.")
@@ -143,7 +163,9 @@ class RTSPClient:
         lines = header_text.split("\r\n")
         match = re.match(r"RTSP/\d\.\d\s+(\d{3})(?:\s+(.*))?", lines[0])
         if not match:
-            raise ConnectionError("Camera returned an invalid RTSP response.")
+            preview = "".join(char if char.isprintable() else "?" for char in lines[0])[:96]
+            preview = redact_text(preview, (self.password, self.host, self.tls_server_name, self.username))
+            raise ConnectionError(f"Camera returned an invalid RTSP response status line: {preview!r}.")
         headers: dict[str, str] = {}
         for line in lines[1:]:
             if ":" in line:
