@@ -1,6 +1,6 @@
 # Bambu Lab X2D connectivity findings
 
-**Status:** Credential-free TCP and validated TLS, authenticated MQTT reports, and authenticated RTSPS delivery of H.264 media were verified at the configured endpoint. The printer model is not independently confirmed, firmware and access settings are user-reported, and decoded video playback remains unverified.
+**Status:** Credential-free TCP and validated TLS, authenticated MQTT reports, and authenticated RTSPS delivery of H.264 media were verified at the configured endpoint. The printer model is not independently confirmed, firmware and access settings are user-reported, and decoded video playback remains unverified. A native Android TV skeleton with an experimental secure Media3 playback path now builds, but emulator startup and live Android playback have not been verified.
 
 This document separates project targets and protocol hypotheses from results verified against an actual printer. A successful script start or synthetic test does not verify X2D connectivity.
 
@@ -111,3 +111,41 @@ The [Home Assistant Bambu Lab setup guide](https://docs.page/greghesp/ha-bambula
 ## Results to fill in after a live run
 
 Record the firmware, printer access mode, host naming/certificate details, result for each port, authentication outcome, MQTT topic and sample sanitized payloads, telemetry cadence and reconnect observations, camera SDP and decoded stream characteristics, startup time, simultaneous-session behavior and any compatibility limitations. Update the roadmap only for claims directly verified on the target hardware.
+
+## Android TV camera experiment (2026-12-20)
+
+### Implementation
+
+The Android project is a single `app` module using Kotlin, Jetpack Compose for TV, Gradle Wrapper, and AndroidX Media3 ExoPlayer. The experimental screen provides printer address, serial, masked LAN access code, Connect/Disconnect, playback state, diagnostics, decoded dimensions, and time to first rendered frame. The video view preserves its aspect ratio. Explicit D-pad up/down links connect the three fields and Connect button. The first two fields use the TV keyboard's Next action to advance while entering values. The app is read-only and credentials are held only in Compose memory for the active screen session.
+
+The installed Media3 RTSP implementation accepts RTSP URLs and does not provide a native RTSPS scheme mode. The experiment gives `RtspMediaSource.Factory.setSocketFactory()` a custom `SSLSocketFactory`. The URI uses the entered serial as its host because the observed certificate identity is the serial, while the socket factory separately opens TCP to the entered printer address. Before returning a socket to Media3, it completes TLS with an app-local trust set containing the Bambu CA2 root and observed N6-V2 intermediate and validates the certificate identity. The observed leaf has no parsed SAN entries, so the serial is checked against its CN using the certificate's RFC 2253 distinguished name. The adapter does not provide a plaintext fallback. RTSP authentication and RTP interleaving then use the TLS socket.
+
+This design addresses the observed difference between TCP destination and certificate name without a hosts-file edit. It is an experiment against Media3's RTSP socket hook, not evidence that the full printer stream plays. Media3's documentation describes RTSP Digest, interleaved RTP/TCP, and H.264 playback when the SDP supplies SPS/PPS through `sprop-parameter-sets`. The captured diagnostics do not establish whether the printer SDP has those initialization values. The printer has also returned a leading interleaved `$` frame before an RTSP status line in the Python diagnostic; Media3 handling of that response order is untested. See the [Media3 RTSP documentation](https://developer.android.com/media/media3/exoplayer/rtsp).
+
+The Android resources contain only the public CA root and intermediate certificates needed for chain construction. No leaf certificate, private key, printer settings, credentials, or captures were added. The CA bundle was assembled from the ignored local bundle already used for validated camera diagnostics.
+
+### Build and tests
+
+Pinned versions are in `gradle/libs.versions.toml`. The project uses AGP 9.2.1, Gradle 9.4.1 Wrapper, Kotlin Compose compiler plugin 2.2.10 with AGP built-in Kotlin, compile/target SDK 37, min SDK 26, Compose BOM 2026.09.00, TV Material 1.1.0, Activity Compose 1.13.0, and Media3 1.11.1. Compose BOM 2026.09.00 was selected because BOM 2026.12.00 required API 37.1 while the installed SDK was API 37.0. Versions and platform support should be revisited against the target TV before release.
+
+On the Windows ARM64 development host, `:app:testDebugUnitTest :app:assembleDebug` completed successfully using Android Studio's bundled JBR. Ten JVM tests passed, covering endpoint validation and encoding, diagnostic redaction, SAN/CN identity matching, refusal to fall back when a SAN mismatches, and CN parsing with an escaped RDN delimiter. Python diagnostics were left unchanged. Their 11 synthetic tests and all four CLI `--help` checks passed after the Android changes.
+
+### Emulator and live-device status
+
+The Android TV arm64 API 34 AVD launched the APK at 1280×720. Installation succeeded, `tv.bambutv.MainActivity` resumed, and no fatal app exception appeared in the inspected logcat window. D-pad Up and Down moved focus through all three fields and Connect. Keyboard Next also moved from address to serial and from serial to access code. Back hid the keyboard. Selecting Connect with empty fields displayed the expected readable address validation error. A synthetic access code appeared masked, and force-stopping and relaunching cleared the setup fields.
+
+The first live Android TLS check rejected the CN-only certificate identity even though a TLS-only host check using the same address, serial, and bundled CA passed. CN extraction through `javax.naming.ldap.LdapName` was replaced with RFC 2253 principal parsing, and parsed SAN entries now determine whether CN fallback applies. The rebuilt app passed TLS chain and identity validation on the emulator and reached the printer's RTSP Digest challenge. A synthetic code produced the expected 401 over the secure session. The actual LAN access code was not used in that check. This verifies the Android TLS path and basic navigation on the emulator. Physical remote hardware and decoded video playback remain unverified.
+
+No live playback attempt has been made from this Android app. Therefore first decoded frame time, resolution, stability, reconnect behavior, rejection of an invalid certificate, and rejection of an incorrect serial have not been measured on Android. Unit tests cover identity selection logic but do not replace a real TLS handshake negative test. The actual X2D and TCL 55C8L have not been used for this milestone. The configured printer endpoint is not independently identified as the target X2D.
+
+### Manual completion steps
+
+1. Start a working Android TV emulator from Android Studio Device Manager or attach the TCL 55C8L with wireless debugging enabled. Pair and connect with `adb pair <tv-ip>:<pairing-port>` and `adb connect <tv-ip>:<adb-port>` when using wireless debugging.
+2. From the repository root in PowerShell, set `JAVA_HOME` to Android Studio's bundled `jbr`, set `ANDROID_HOME` to the local Android SDK, add `$env:ANDROID_HOME\platform-tools` to the session `PATH`, then run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug`.
+3. Install and launch the app using `adb install -r app\build\outputs\apk\debug\app-debug.apk` and `adb shell monkey -p tv.bambutv 1`. Use only the TV remote to move between all three fields and Connect/Disconnect. Confirm visible focus, masked code entry, and Back behavior.
+4. On the intended printer, enter its reachable LAN address, the exact serial from its certificate, and its LAN access code. Confirm the printer's separate LAN Only Liveview setting is enabled if required. Connect, record the displayed first-frame time and dimensions, and verify the image retains its aspect ratio. Confirm the access code is not saved after leaving the screen or process.
+5. To test wrong identity, use the correct network address and access code with a deliberately incorrect serial. The TLS handshake should fail before RTSP authentication. To test an incorrect access code, keep the correct serial and observe whether the printer returns the expected 401 message over TLS. Do not modify the printer certificate or disable validation.
+6. To test an invalid CA, use a controlled test endpoint or test-only app build with a synthetic untrusted certificate. The production CA resource and printer trust should not be weakened. Confirm rejection occurs before RTSP credentials are sent.
+7. Leave playback active for at least 30 minutes, record stalls or disconnects, and manually disconnect/reconnect after a network interruption. This screen currently has no automatic reconnect policy. Do not send printer-control commands.
+
+Record results with the printer model and firmware independently checked, TV model/software, decoded dimensions, first-frame time, duration, observed stalls, and each certificate/authentication test result. Keep credentials and raw private captures out of Git.

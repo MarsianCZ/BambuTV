@@ -11,5 +11,10 @@ Tools/*.capture.jsonl
 Tools/*.mp4
 Tools/*.jpg
 Tools/*.png
+/.gradle/
+/.kotlin/
+/local.properties
+**/build/
+captures/
 Tools/*.pem
 Tools/*.crt

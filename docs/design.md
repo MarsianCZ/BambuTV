@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Initial design proposal, 2026-12-19. Python connectivity diagnostic tools are available; X2D protocol behavior remains unverified pending device identification and authenticated tests.
+**Status:** Living design and roadmap. Milestone 1 Android app skeleton and experimental camera screen build, and the unit tests pass. App launch and basic D-pad navigation are verified on the Android TV API 34 arm64 emulator. Decoded camera playback and physical-TV compatibility remain unverified. The configured printer endpoint is not independently confirmed as an X2D.
 
 ## 1. Purpose and scope
 
@@ -110,10 +110,10 @@ The access code and serial number above are placeholders; a real connection URI 
 
 ### Camera
 
-- On the X2D, verify the separate **LAN Only Liveview** setting. It may be required to expose the local RTSPS stream even when LAN access is enabled; this is reported by the [Home Assistant Bambu Lab setup guide](https://docs.page/greghesp/ha-bambulab/setup) and an [X2D community investigation](https://github.com/ClusterM/open-bamboo-networking/issues/105). The user reports it is enabled on the target. Camera TLS, Digest authentication, and H.264 media delivery have been verified at the configured endpoint; the diagnostic now skips leading interleaved frames. Endpoint identity and decoded playback remain open.
+- On the target, verify the separate **LAN Only Liveview** setting. It may be required to expose local RTSPS even when LAN access is enabled. The user reports it is enabled. Camera TLS, Digest authentication, and H.264 media delivery have been verified at the configured endpoint, but its model identity and decoded playback remain unverified. The Android experiment is documented in [connectivity findings](connectivity-findings.md).
 - Preserve remote access through Bambu Handy, including its camera feed. LAN Only Liveview is distinct from the printer-wide LAN Only mode: the Home Assistant guide reports that it enables local RTSP without disabling remote camera access. Do not require printer-wide LAN Only mode; verify this coexistence on the target firmware.
 - Test whether the candidate RTSPS stream is available and what codecs, authentication and transport it uses.
-- Determine whether a standard Android video player can handle the actual stream, including TLS and authentication, or whether a dedicated client is needed. The development host's VLC 3.0.24 log reports no access module for `rtsps`, so that build cannot serve as the decoder test; evaluate a decoder with verified RTSPS support.
+- Verify whether AndroidX Media3 can decode the actual stream through the experimental TLS socket adapter. Media3 supports RTSP, Digest authentication, H.264 SDP initialization data, and interleaved TCP in documented cases, but does not expose a native RTSPS mode. The experiment supplies a TLS socket factory that validates the Bambu CA chain and serial identity before RTSP is sent. See [connectivity findings](connectivity-findings.md) for unknowns and hardware test steps. The development host's VLC 3.0.24 log reports no access module for `rtsps`.
 - Keep camera/video errors and lifecycle separate from MQTT. Telemetry should continue when video is interrupted or not displayed.
 - Release video resources when no longer needed, and recover gracefully from network interruptions and screen changes.
 - Measure startup time, latency, frame stability and concurrent access with the printer's normal companion applications before choosing the video implementation.
@@ -131,18 +131,22 @@ The access code and serial number above are placeholders; a real connection URI 
 
 | Area | Candidate technology |
 | --- | --- |
-| Platform and language | Native Android TV / Google TV, Kotlin |
-| UI | Jetpack Compose for TV |
-| Presentation | MVVM, ViewModel, immutable UI state |
-| Asynchronous processing | Kotlin Coroutines, Flow / StateFlow |
+| Platform and language | Native Android TV / Google TV, Kotlin, Android Gradle Plugin 9.2.1, compile/target SDK 37, min SDK 26 |
+| UI | Jetpack Compose for TV, Compose BOM 2026.09.00, TV Material 1.1.0, Activity Compose 1.13.0 |
+| Presentation | Compose camera proof-of-concept screen. ViewModel and immutable state architecture remain planned for telemetry/dashboard work |
+| Video | AndroidX Media3 1.11.1 ExoPlayer and RTSP module, with a custom TLS `SSLSocketFactory` adapter |
+| Tests | JUnit 4.13.2 unit tests for endpoint handling and certificate identity matching |
+| Build | Gradle Wrapper 9.4.1 and Kotlin Compose compiler plugin 2.2.10, using AGP's built-in Kotlin support |
 | MQTT | Evaluate HiveMQ MQTT Client or another compatible MQTT client |
 | JSON | kotlinx.serialization |
-| Video | Evaluate AndroidX Media3 or a dedicated RTSPS client after hardware tests; VLC 3.0.24 on the development host does not recognize `rtsps` |
+| Future video fallback | If Media3's RTSP parser or decoder cannot handle the observed SDP/media, evaluate a dedicated RTSPS client using Android `MediaCodec`. VLC 3.0.24 on the development host does not recognize `rtsps` |
 | Preferences and configuration | Jetpack DataStore; Android Keystore-backed credential encryption |
 | Persistence | Room if/when history or other structured persistent data is needed |
 | Dependency injection | Hilt, subject to project setup and dependency compatibility |
 
 Library choices, supported Android API levels and versions remain open until the development environment and printer protocol have been tested.
+
+Milestone 1 dependency versions are pinned in `gradle/libs.versions.toml`. Compose BOM 2026.09.00 was selected because the newer 2026.12.00 BOM requires API 37.1 while the installed SDK platform is API 37.0. The dependency selection and actual playback compatibility remain subject to testing on the target TV.
 
 ### Logical components / candidate Gradle modules
 
@@ -188,7 +192,9 @@ The app should collect state and manage resources according to the Android activ
 
 - Development repository: `BambuTV` (Git, MIT license), intended for development with Codex/ChatGPT.
 - Development host: Windows on ARM64 (Snapdragon X Elite).
-- Android SDK / ADB and an Android TV emulator are being prepared. Earlier ADB checks reported `arm64-v8a` and OpenGL ES 3.1 through ANGLE/Vulkan on the Qualcomm Adreno GPU. This confirms those emulator properties, not application compatibility or printer connectivity.
+- The Gradle Wrapper build and app unit tests completed on Windows ARM64 using Android Studio's bundled JBR. See `README.md` for build/install commands.
+- The Android TV arm64 API 34 AVD launched the app at 1280×720. Basic D-pad navigation through the setup fields and Connect button was verified. Decoded camera playback was not tested.
+- Earlier ADB checks reported `arm64-v8a` and OpenGL ES 3.1 through ANGLE/Vulkan on the Qualcomm Adreno GPU. This confirms those emulator properties, not application compatibility or printer connectivity.
 - Test on the emulator for repeatable UI/navigation scenarios and on the actual TCL 55C8L for remote controls, rendering, network and video playback.
 - Test against the actual Bambu Lab X2D and record the printer model, firmware, access mode and observed supported features. Do not assume emulator video behavior is representative of the physical TV.
 
@@ -214,12 +220,14 @@ Before building the full application:
 - [ ] Test interruption/reconnection and coexistence with normal printer apps, including Bambu Handy liveview over mobile data outside the LAN.
 - [ ] Record findings and select compatible Android libraries based on actual results. If local access is restricted, revisit the connectivity design before proceeding.
 
-### Milestone 1 — native application skeleton and simulated dashboard
+### Milestone 1 — Android application skeleton and camera proof of concept
 
-- [ ] Create the Kotlin/Compose for TV application and run it on the Android TV emulator.
-- [ ] Establish the printer contract and simulator with realistic states, progress and representative missing-data/failure scenarios.
-- [ ] Implement dashboard, full-screen camera with sample video, setup/settings and remote navigation.
-- [ ] Verify layout readability and focus behavior on the TV.
+- [x] Create a Kotlin/Compose for TV application, Android TV launcher entry, Gradle Wrapper, and minimal D-pad-focused camera setup screen.
+- [x] Implement the experimental Media3 RTSP playback path with a custom TLS socket adapter, serial identity verification, and in-memory credentials.
+- [x] Build the debug APK and pass endpoint/certificate unit tests on the Windows ARM64 development host.
+- [x] Install and launch the app on the Android TV API 34 arm64 emulator and verify the setup field and Connect button navigation using D-pad events.
+- [ ] Verify decoded playback, invalid-certificate and wrong-identity rejection, time to first frame, resolution, stability, and reconnection on an actual X2D and TCL 55C8L. The configured endpoint is not independently identified as the target X2D.
+- [ ] Establish the printer contract, simulator, dashboard, telemetry, and persistent secure setup. Those remain outside this camera-focused milestone.
 
 ### Milestone 2 — live single-printer monitoring (MVP)
 
@@ -239,7 +247,7 @@ Prioritize based on actual usage: printer controls, notifications, PiP, expanded
 | --- | --- |
 | X2D LAN access | Which access mode, firmware settings (including LAN Only Liveview) and authorization restrictions apply? |
 | Telemetry schema | What reports and capabilities are actually exposed, and how is a complete initial state obtained? |
-| Video | Which endpoint, codec and TLS/authentication implementation work on both emulator and real TV? |
+| Video | Can Media3 parse the target's actual H.264 SDP, perform Digest authentication, and decode over the custom TLS socket path on emulator and TV? |
 | SDK and dependencies | Which Android versions and library versions are supported by the target TV and ARM64 development setup? |
 | UI | Final layout, terminology, detail level and control placement after testing at viewing distance. |
 | PiP and notifications | What is supported by the real TV and what behavior is appropriate outside the running app? |
