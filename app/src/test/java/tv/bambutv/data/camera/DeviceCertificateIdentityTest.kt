@@ -1,4 +1,4 @@
-package tv.bambutv.data.camera
+package tv.bambutv.data.security
 
 import javax.security.auth.x500.X500Principal
 import org.junit.Assert.assertFalse

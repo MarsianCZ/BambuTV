@@ -2,20 +2,13 @@ package tv.bambutv.data.camera
 
 import android.content.Context
 import tv.bambutv.R
+import tv.bambutv.data.security.BambuTrustManager
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.security.KeyStore
-import java.security.SecureRandom
-import java.security.cert.CertificateException
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
 
 /**
  * Routes Media3's RTSP socket to the user-entered address while using the serial as the TLS peer
@@ -31,43 +24,9 @@ internal class BambuTlsSocketFactory(
     private val routeFactory: RoutedSocketFactory
 
     init {
-        val certificateFactory = CertificateFactory.getInstance("X.509")
-        val certificates = context.resources.openRawResource(R.raw.bambu_lab_camera_ca).use {
-            certificateFactory.generateCertificates(it).filterIsInstance<X509Certificate>()
-        }
-        if (certificates.isEmpty()) throw CertificateException("The bundled Bambu CA set is empty.")
-
-        val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null)
-            certificates.forEachIndexed { index, certificate ->
-                setCertificateEntry("bambu-ca-$index", certificate)
-            }
-        }
-        val platformTrustManager = TrustManagerFactory.getInstance(
-            TrustManagerFactory.getDefaultAlgorithm(),
-        ).apply {
-            init(trustStore)
-        }.trustManagers.filterIsInstance<X509TrustManager>().single()
-
-        val deviceTrustManager = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) {
-                platformTrustManager.checkClientTrusted(chain, authType)
-            }
-
-            override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
-                platformTrustManager.checkServerTrusted(chain, authType)
-                val leaf = chain.firstOrNull()
-                    ?: throw CertificateException("Printer supplied an empty certificate chain.")
-                DeviceCertificateIdentity.verify(leaf, expectedIdentity)
-            }
-
-            override fun getAcceptedIssuers(): Array<X509Certificate> =
-                platformTrustManager.acceptedIssuers
-        }
-
-        delegate = SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf(deviceTrustManager), SecureRandom())
-        }.socketFactory
+        delegate = BambuTrustManager.contextForTrustManager(
+            BambuTrustManager.create(context, R.raw.bambu_lab_camera_ca, expectedIdentity),
+        ).socketFactory
         routeFactory = RoutedSocketFactory(delegate, destinationHost, expectedIdentity)
     }
 

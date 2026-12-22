@@ -17,12 +17,13 @@ The initial release will focus on monitoring a single printer. Printer controls,
 ## Documentation
 
 - [Application design and development roadmap](docs/design.md) — scope, TV experience, architecture, candidate protocols, technical validation and milestones.
+- [Android MQTT integration](docs/mqtt-integration.md) — implementation, security model, verification record and limitations.
 - [Connectivity proof of concept tools](Tools/README.md) — local network diagnostics for MQTT and camera connectivity.
 - [Connectivity findings](docs/connectivity-findings.md) — verified results, assumptions and pending hardware checks.
 
 ## Project status
 
-Milestone 1 has a native Android TV skeleton and an experimental camera playback screen. The app launches on the Android TV API 34 arm64 emulator, and the basic remote navigation flow has been verified there. Python connectivity diagnostic tools remain available in [Tools](Tools/README.md). The configured printer endpoint returned authenticated H.264 media over RTSPS, though the endpoint has not been independently confirmed as the target X2D. Decoded Media3 playback and physical-TV compatibility remain unverified. See [connectivity findings](docs/connectivity-findings.md) for the current results and limitations.
+Milestone 2 now includes a foreground, read-only HiveMQ MQTT 1.4.2 integration, defensive telemetry reduction, per-field stale tracking, and a simulated source on the existing camera proof screen. All 25 unit tests and the debug build pass. The user confirmed that changing live MQTT telemetry and camera playback ran together on the API 34 ARM64 Android TV emulator, then stopped both channels; a later screen inspection showed the expected disconnected state and stale retained readings. The configured printer endpoint returned authenticated H.264 media over RTSPS. The endpoint model is not independently confirmed as the target X2D. Physical-TV compatibility and playback measurements remain unverified. See [connectivity findings](docs/connectivity-findings.md) and the [MQTT integration record](docs/mqtt-integration.md) for results and limitations.
 
 ## Android app build and install
 
@@ -51,7 +52,7 @@ adb pair <tv-ip>:<pairing-port>
 adb connect <tv-ip>:<adb-port>
 ```
 
-The camera screen accepts a printer address, certificate serial, and LAN access code for one in-memory session. It does not save credentials or send printer-control commands. Detailed manual playback checks and current limitations are in [connectivity findings](docs/connectivity-findings.md).
+The proof screen accepts a printer address, certificate serial, and masked LAN access code for one in-memory session. Camera and MQTT have independent states and disconnect controls; MQTT subscribes only to printer reports. The simulator is clearly labeled, and credentials are not saved. Persistent credential storage and the final dashboard remain out of scope. Detailed checks and limitations are in [connectivity findings](docs/connectivity-findings.md) and [MQTT integration](docs/mqtt-integration.md).
 
 ## License
 

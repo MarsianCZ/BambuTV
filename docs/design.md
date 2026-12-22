@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Living design and roadmap. Milestone 1 Android app skeleton and experimental camera screen build, and the unit tests pass. App launch and basic D-pad navigation are verified on the Android TV API 34 arm64 emulator. Decoded camera playback and physical-TV compatibility remain unverified. The configured printer endpoint is not independently confirmed as an X2D.
+**Status:** Living design and roadmap. The camera proof of concept now includes a foreground read-only MQTT integration, field-aware telemetry state, and a synthetic source. All 25 unit tests and the Android debug build pass. The user confirmed simultaneous camera playback and changing MQTT telemetry on the API 34 ARM64 Android TV emulator, then stopped both channels; a later screen inspection showed disconnected state and stale retained readings. No physical TV has been tested, and the configured endpoint is not independently confirmed as an X2D.
 
 ## 1. Purpose and scope
 
@@ -110,10 +110,10 @@ The access code and serial number above are placeholders; a real connection URI 
 
 ### Camera
 
-- On the target, verify the separate **LAN Only Liveview** setting. It may be required to expose local RTSPS even when LAN access is enabled. The user reports it is enabled. Camera TLS, Digest authentication, and H.264 media delivery have been verified at the configured endpoint, but its model identity and decoded playback remain unverified. The Android experiment is documented in [connectivity findings](connectivity-findings.md).
+- On the target, verify the separate **LAN Only Liveview** setting. It may be required to expose local RTSPS even when LAN access is enabled. The user reports it is enabled. Camera TLS, Digest authentication, and H.264 media delivery have been verified at the configured endpoint, and the user reports successful decoded playback in the emulator. Endpoint model identity and playback on the physical TV remain unverified. The Android experiment is documented in [connectivity findings](connectivity-findings.md).
 - Preserve remote access through Bambu Handy, including its camera feed. LAN Only Liveview is distinct from the printer-wide LAN Only mode: the Home Assistant guide reports that it enables local RTSP without disabling remote camera access. Do not require printer-wide LAN Only mode; verify this coexistence on the target firmware.
 - Test whether the candidate RTSPS stream is available and what codecs, authentication and transport it uses.
-- Verify whether AndroidX Media3 can decode the actual stream through the experimental TLS socket adapter. Media3 supports RTSP, Digest authentication, H.264 SDP initialization data, and interleaved TCP in documented cases, but does not expose a native RTSPS mode. The experiment supplies a TLS socket factory that validates the Bambu CA chain and serial identity before RTSP is sent. See [connectivity findings](connectivity-findings.md) for unknowns and hardware test steps. The development host's VLC 3.0.24 log reports no access module for `rtsps`.
+- The user reports that AndroidX Media3 plays the live camera stream in the emulator through the experimental TLS socket adapter; verify the same path on the physical TV. Media3 supports RTSP, Digest authentication, H.264 SDP initialization data, and interleaved TCP in documented cases, but does not expose a native RTSPS mode. The experiment supplies a TLS socket factory that validates the Bambu CA chain and serial identity before RTSP is sent. See [connectivity findings](connectivity-findings.md) for unknowns and hardware test steps. The development host's VLC 3.0.24 log reports no access module for `rtsps`.
 - Keep camera/video errors and lifecycle separate from MQTT. Telemetry should continue when video is interrupted or not displayed.
 - Release video resources when no longer needed, and recover gracefully from network interruptions and screen changes.
 - Measure startup time, latency, frame stability and concurrent access with the printer's normal companion applications before choosing the video implementation.
@@ -135,16 +135,16 @@ The access code and serial number above are placeholders; a real connection URI 
 | UI | Jetpack Compose for TV, Compose BOM 2026.09.00, TV Material 1.1.0, Activity Compose 1.13.0 |
 | Presentation | Compose camera proof-of-concept screen. ViewModel and immutable state architecture remain planned for telemetry/dashboard work |
 | Video | AndroidX Media3 1.11.1 ExoPlayer and RTSP module, with a custom TLS `SSLSocketFactory` adapter |
-| Tests | JUnit 4.13.2 unit tests for endpoint handling and certificate identity matching |
+| Tests | JUnit 4.13.2 unit tests for camera endpoints, certificate identity, telemetry reduction/freshness, and controlled HiveMQ TLS/MQTT endpoints |
 | Build | Gradle Wrapper 9.4.1 and Kotlin Compose compiler plugin 2.2.10, using AGP's built-in Kotlin support |
-| MQTT | Evaluate HiveMQ MQTT Client or another compatible MQTT client |
-| JSON | kotlinx.serialization |
+| MQTT | HiveMQ MQTT Client 1.4.2, MQTT 3.1.1 asynchronous client, QoS 0 report subscription. Build and controlled TLS/MQTT tests pass; simultaneous live MQTT and camera playback was user-confirmed on the API 34 ARM64 emulator. See [MQTT integration](mqtt-integration.md) |
+| JSON | kotlinx.serialization JSON 1.9.0 |
 | Future video fallback | If Media3's RTSP parser or decoder cannot handle the observed SDP/media, evaluate a dedicated RTSPS client using Android `MediaCodec`. VLC 3.0.24 on the development host does not recognize `rtsps` |
 | Preferences and configuration | Jetpack DataStore; Android Keystore-backed credential encryption |
 | Persistence | Room if/when history or other structured persistent data is needed |
 | Dependency injection | Hilt, subject to project setup and dependency compatibility |
 
-Library choices, supported Android API levels and versions remain open until the development environment and printer protocol have been tested.
+The MQTT library builds in the app and passes controlled local TLS/CONNECT/SUBACK tests. The user confirmed a successful live connection and changing telemetry at the configured endpoint without a separate serial-valued SNI override. The endpoint's printer model remains unconfirmed.
 
 Milestone 1 dependency versions are pinned in `gradle/libs.versions.toml`. Compose BOM 2026.09.00 was selected because the newer 2026.12.00 BOM requires API 37.1 while the installed SDK platform is API 37.0. The dependency selection and actual playback compatibility remain subject to testing on the target TV.
 
@@ -170,7 +170,7 @@ app (TV shell, navigation, dependency wiring)
 - `app` / `features`: Compose for TV screens, navigation, ViewModels and application-level orchestration. Use the same interfaces with either a simulator or physical printer.
 - `docs`: design, protocol investigation results and significant architecture decisions.
 
-These are logical boundaries first; introduce physical Gradle modules where they provide value, rather than creating all modules before the proof of concept.
+These are logical boundaries first; the current proof screen keeps the foreground MQTT session and reducer in the app module. Introduce physical Gradle modules where they provide value, rather than creating all modules before the proof of concept.
 
 ### State and lifecycle
 
@@ -179,12 +179,12 @@ The intended data flow is:
 ```text
 MQTT report -> parse -> merge into printer state -> StateFlow
                                                       |
-                                               ViewModel / UI
+                                       Compose proof screen / UI
 
 Video connection -> video source / player ------------> Camera view
 ```
 
-Plan for independent telemetry connection and video playback state. Keep printer connection ownership out of individual composables so navigation does not repeatedly reconnect. Represent unknown measurements explicitly and preserve a last-known snapshot without implying that it is live when disconnected.
+The `PrinterMqttSession` owns MQTT and simulator work on a single background executor and exposes immutable state through `StateFlow`; Compose disposes it when the screen ends. Media3 keeps its separate player and status. Unknown measurements use nullable domain fields and render as unavailable. Per-field timestamps preserve the last-known snapshot but mark it stale after disconnect or reconnect until that field is refreshed.
 
 The app should collect state and manage resources according to the Android activity/application lifecycle. Continuous background monitoring and background alerts are future work requiring separate evaluation of TV OS constraints and permissions.
 
@@ -192,8 +192,8 @@ The app should collect state and manage resources according to the Android activ
 
 - Development repository: `BambuTV` (Git, MIT license), intended for development with Codex/ChatGPT.
 - Development host: Windows on ARM64 (Snapdragon X Elite).
-- The Gradle Wrapper build and app unit tests completed on Windows ARM64 using Android Studio's bundled JBR. See `README.md` for build/install commands.
-- The Android TV arm64 API 34 AVD launched the app at 1280×720. Basic D-pad navigation through the setup fields and Connect button was verified. Decoded camera playback was not tested.
+- The Gradle Wrapper unit tests and debug APK build completed on Windows ARM64 using Android Studio's bundled JBR. See `README.md` and [MQTT integration](mqtt-integration.md) for the current checks.
+- The Android TV ARM64 API 34 AVD launched the app at 1280×720 without a fatal exception in the inspected logcat. The user confirmed that camera playback and changing live MQTT telemetry worked together, then stopped both. First-frame time, decoded dimensions, playback duration, stability, and reconnection measurements have not been recorded.
 - Earlier ADB checks reported `arm64-v8a` and OpenGL ES 3.1 through ANGLE/Vulkan on the Qualcomm Adreno GPU. This confirms those emulator properties, not application compatibility or printer connectivity.
 - Test on the emulator for repeatable UI/navigation scenarios and on the actual TCL 55C8L for remote controls, rendering, network and video playback.
 - Test against the actual Bambu Lab X2D and record the printer model, firmware, access mode and observed supported features. Do not assume emulator video behavior is representative of the physical TV.
@@ -215,7 +215,8 @@ Before building the full application:
 - [x] Capture sanitized status reports during an active print and after printing, including progress, temperatures, layers and AMS where available (captures recorded as `printing.jsonl` and `idle.jsonl`; the latter showed `FINISH`).
 - [ ] Observe a literal `IDLE` state and establish complete initial-snapshot and incremental-update behavior; the report-only captures do not request a full snapshot.
 - [x] Verify the proposed RTSPS endpoint and authentication and identify the stream codec and transport (H.264 over interleaved TCP; resolution and frame rate are not advertised in SDP).
-- [ ] Test decoded video playback on the development machine and the target TV.
+- [x] Test decoded video playback on the development machine (Android TV emulator; user-reported success on 2026-12-22).
+- [ ] Test decoded video playback on the target TV.
 - [x] Run the MQTT and camera diagnostics concurrently for 600 seconds on the configured endpoint (success reported by the user; the sanitized concurrent capture contains MQTT reports).
 - [ ] Test interruption/reconnection and coexistence with normal printer apps, including Bambu Handy liveview over mobile data outside the LAN.
 - [ ] Record findings and select compatible Android libraries based on actual results. If local access is restricted, revisit the connectivity design before proceeding.
@@ -226,16 +227,24 @@ Before building the full application:
 - [x] Implement the experimental Media3 RTSP playback path with a custom TLS socket adapter, serial identity verification, and in-memory credentials.
 - [x] Build the debug APK and pass endpoint/certificate unit tests on the Windows ARM64 development host.
 - [x] Install and launch the app on the Android TV API 34 arm64 emulator and verify the setup field and Connect button navigation using D-pad events.
+- [x] Verify decoded live camera playback in the Android TV emulator (user-reported success on 2026-12-22).
 - [ ] Verify decoded playback, invalid-certificate and wrong-identity rejection, time to first frame, resolution, stability, and reconnection on an actual X2D and TCL 55C8L. The configured endpoint is not independently identified as the target X2D.
-- [ ] Establish the printer contract, simulator, dashboard, telemetry, and persistent secure setup. Those remain outside this camera-focused milestone.
+- [x] Add the minimal printer/job/temperature/AMS telemetry model and deterministic simulator in the subsequent MQTT proof-of-concept work.
+- [ ] Complete the final dashboard and persistent secure setup; both are explicitly deferred from this integration task.
 
 ### Milestone 2 — live single-printer monitoring (MVP)
 
-- [ ] Integrate validated local telemetry and camera clients behind the printer interfaces.
-- [ ] Complete secure printer setup and persistent configuration.
-- [ ] Verify all available status values update correctly during actual prints; missing data is explicitly unavailable rather than fabricated.
-- [ ] Verify full-screen and dashboard transitions, normal TV lifecycle, reconnect behavior and clear degraded/offline states.
-- [ ] Demonstrate the application on the TCL 55C8L alongside an actual X2D print, operable entirely by remote control and without requiring an additional server or cloud login if verified LAN access permits it.
+The read-only MQTT client and minimal telemetry proof screen are implemented. The user confirmed the live joint emulator check succeeded. Physical-TV checks remain deferred.
+
+- [x] Integrate HiveMQ MQTT 1.4.2 with Bambu CA trust and serial-aware identity validation; keep the camera player and MQTT lifecycles independent.
+- [x] Subscribe only to the per-printer report topic at QoS 0 and wait for SUBACK; send no MQTT publish or printer-control command.
+- [x] Add partial-report merging, explicit unavailable values, per-field stale tracking, and a clearly labeled deterministic simulator.
+- [x] Pass local unit tests for telemetry parsing/freshness and controlled TLS/MQTT CONNECT and SUBACK behavior, including untrusted CA and identity rejection.
+- [x] Build, install, and launch the app on the Android TV API 34 ARM64 emulator.
+- [x] Verify changing MQTT telemetry while the live camera plays on the API 34 ARM64 Android TV emulator (user-confirmed on 2026-12-22).
+- [ ] Verify camera/MQTT failure isolation and real-device reconnect behavior.
+- [ ] Complete persistent credential storage and the final dashboard; deferred by the task scope.
+- [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
 
 ### Milestone 3 — optional extensions
 
@@ -247,7 +256,7 @@ Prioritize based on actual usage: printer controls, notifications, PiP, expanded
 | --- | --- |
 | X2D LAN access | Which access mode, firmware settings (including LAN Only Liveview) and authorization restrictions apply? |
 | Telemetry schema | What reports and capabilities are actually exposed, and how is a complete initial state obtained? |
-| Video | Can Media3 parse the target's actual H.264 SDP, perform Digest authentication, and decode over the custom TLS socket path on emulator and TV? |
+| Video | Does the emulator playback path also work reliably on the target TV? Measure playback characteristics and verify error and recovery behavior. |
 | SDK and dependencies | Which Android versions and library versions are supported by the target TV and ARM64 development setup? |
 | UI | Final layout, terminology, detail level and control placement after testing at viewing distance. |
 | PiP and notifications | What is supported by the real TV and what behavior is appropriate outside the running app? |

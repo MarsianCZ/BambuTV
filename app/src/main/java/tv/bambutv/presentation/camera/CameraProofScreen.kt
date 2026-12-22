@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,9 @@ import tv.bambutv.BambuGreen
 import tv.bambutv.data.camera.BambuTlsSocketFactory
 import tv.bambutv.data.camera.CameraEndpoint
 import tv.bambutv.data.camera.sanitizeCameraError
+import tv.bambutv.data.printer.MqttPhase
+import tv.bambutv.data.printer.MqttSessionState
+import tv.bambutv.data.printer.PrinterMqttSession
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 
@@ -87,6 +91,7 @@ fun CameraProofScreen() {
     val serialFocusRequester = remember { FocusRequester() }
     val accessCodeFocusRequester = remember { FocusRequester() }
     val connectFocusRequester = remember { FocusRequester() }
+    val simulatorFocusRequester = remember { FocusRequester() }
     var host by remember { mutableStateOf("") }
     var serial by remember { mutableStateOf("") }
     var accessCode by remember { mutableStateOf("") }
@@ -97,6 +102,12 @@ fun CameraProofScreen() {
     var firstFrameMs by remember { mutableStateOf<Long?>(null) }
     var firstFrameRendered by remember { mutableStateOf(false) }
     var connectionStartedAt by remember { mutableStateOf(0L) }
+    val mqttSession = remember(context) { PrinterMqttSession(context.applicationContext) }
+    val mqttState by mqttSession.state.collectAsState()
+
+    DisposableEffect(mqttSession) {
+        onDispose { mqttSession.close() }
+    }
 
     val latestPlayer = rememberUpdatedState(player)
     DisposableEffect(Unit) {
@@ -106,6 +117,7 @@ fun CameraProofScreen() {
     fun disconnect() {
         player?.release()
         player = null
+        mqttSession.disconnect()
         status = PlaybackStatus.DISCONNECTED
         diagnostic = null
         resolution = null
@@ -129,6 +141,8 @@ fun CameraProofScreen() {
             diagnostic = error.message
             return
         }
+
+        mqttSession.connect(host, serial, accessCode)
 
         status = PlaybackStatus.CONNECTING
         connectionStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -182,8 +196,13 @@ fun CameraProofScreen() {
         }
     }
 
-    val active = status == PlaybackStatus.CONNECTING ||
+    val cameraActive = status == PlaybackStatus.CONNECTING ||
         status == PlaybackStatus.BUFFERING || status == PlaybackStatus.PLAYING
+    val mqttActive = mqttState.phase in setOf(
+        MqttPhase.CONNECTING, MqttPhase.SUBSCRIBING, MqttPhase.WAITING_FOR_DATA,
+        MqttPhase.LIVE, MqttPhase.STALE, MqttPhase.RECONNECTING,
+    )
+    val active = cameraActive || mqttActive
 
     Box(
         modifier = Modifier
@@ -201,7 +220,7 @@ fun CameraProofScreen() {
             ) {
                 Text("BambuTV", style = MaterialTheme.typography.displaySmall, color = AppText)
                 Text(
-                    "Camera playback proof of concept",
+                    "Camera + MQTT proof of concept",
                     style = MaterialTheme.typography.titleMedium,
                     color = AppMuted,
                 )
@@ -247,6 +266,9 @@ fun CameraProofScreen() {
                             if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
                                 accessCodeFocusRequester.requestFocus()
                                 true
+                            } else if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                simulatorFocusRequester.requestFocus()
+                                true
                             } else {
                                 false
                             }
@@ -255,6 +277,27 @@ fun CameraProofScreen() {
                         .height(58.dp),
                 ) {
                     Text(if (active) "Disconnect" else "Connect")
+                }
+
+                Button(
+                    onClick = {
+                        if (mqttState.simulated) mqttSession.disconnect() else mqttSession.startSimulator()
+                    },
+                    modifier = Modifier
+                        .focusRequester(simulatorFocusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                                connectFocusRequester.requestFocus()
+                                true
+                            } else if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                connectFocusRequester.requestFocus()
+                                true
+                            } else false
+                        }
+                        .fillMaxWidth()
+                        .height(50.dp),
+                ) {
+                    Text(if (mqttState.simulated) "Stop simulation" else "Try simulated telemetry")
                 }
 
                 Text(
@@ -325,6 +368,38 @@ fun CameraProofScreen() {
                     }
                 }
 
+                TelemetryPanel(mqttState)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        mqttState.diagnostic ?: "MQTT: ${mqttState.phase.label()}",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (mqttState.phase == MqttPhase.FAILED) AppError else AppMuted,
+                        maxLines = 2,
+                    )
+                    Button(
+                        onClick = {
+                            if (mqttActive) mqttSession.disconnect()
+                            else if (mqttState.simulated) mqttSession.disconnect()
+                            else mqttSession.connect(host, serial, accessCode)
+                        },
+                        modifier = Modifier.height(42.dp),
+                    ) {
+                        Text(
+                            when {
+                                mqttActive -> "Disconnect MQTT"
+                                mqttState.simulated -> "Stop simulation"
+                                else -> "Retry MQTT"
+                            },
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth().height(42.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -362,6 +437,65 @@ fun CameraProofScreen() {
         }
     }
 }
+
+@Composable
+private fun TelemetryPanel(state: MqttSessionState) {
+    fun value(field: String, raw: String?): String {
+        if (raw == null) return "—"
+        if (state.simulated) return "$raw  • SIMULATED"
+        return if (state.isFieldLive(field)) raw else "$raw  • stale"
+    }
+    fun layerValue(): String {
+        val current = state.telemetry.job.currentLayer
+        val total = state.telemetry.job.totalLayers
+        if (current == null && total == null) return "—"
+        val raw = "${current ?: "—"} / ${total ?: "—"}"
+        return value("layer", raw)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(AppSurface)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("PRINTER  ·  ${state.phase.label()}", style = MaterialTheme.typography.labelLarge, color = AppMuted)
+            Text(value("state", state.telemetry.job.state), style = MaterialTheme.typography.titleMedium, color = AppText)
+            Text("Progress  ${value("progress", state.telemetry.job.progressPercent?.let { "$it%" })}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Remaining  ${value("remaining", state.telemetry.job.remainingMinutes?.let(::formatMinutes))}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("TEMPERATURES  ·  LAYERS", style = MaterialTheme.typography.labelLarge, color = AppMuted)
+            Text("Layer  ${layerValue()}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Nozzle  ${value("nozzle", state.telemetry.temperatures.nozzleTemperatureC?.let { "${formatTemperature(it)} °C" })}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Bed  ${value("bed", state.telemetry.temperatures.bedTemperatureC?.let { "${formatTemperature(it)} °C" })}   ·   AMS  ${value("amsCount", state.telemetry.ams.reportedModuleCount?.let { "$it module(s) reported" })}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+        }
+    }
+}
+
+private fun MqttPhase.label(): String = when (this) {
+    MqttPhase.DISCONNECTED -> "Disconnected"
+    MqttPhase.CONNECTING -> "Connecting"
+    MqttPhase.SUBSCRIBING -> "Connected; subscribing"
+    MqttPhase.WAITING_FOR_DATA -> "Subscribed; waiting for data"
+    MqttPhase.LIVE -> "Live telemetry"
+    MqttPhase.STALE -> "Stale telemetry"
+    MqttPhase.RECONNECTING -> "Reconnecting"
+    MqttPhase.FAILED -> "Connection failed"
+    MqttPhase.SIMULATED -> "SIMULATED"
+}
+
+private fun formatMinutes(minutes: Int): String {
+    val hours = minutes / 60
+    val remainder = minutes % 60
+    return if (hours > 0) "${hours}h ${remainder}m" else "${remainder}m"
+}
+
+private fun formatTemperature(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else "%.1f".format(java.util.Locale.US, value)
 
 @Composable
 private fun SetupField(
