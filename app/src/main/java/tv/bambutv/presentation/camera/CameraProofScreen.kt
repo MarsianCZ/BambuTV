@@ -20,12 +20,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,14 +45,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.platform.LocalContext
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.ParserException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
@@ -67,26 +59,17 @@ import tv.bambutv.AppSurface
 import tv.bambutv.AppText
 import tv.bambutv.AppWarning
 import tv.bambutv.BambuGreen
-import tv.bambutv.data.camera.BambuTlsSocketFactory
-import tv.bambutv.data.camera.CameraEndpoint
-import tv.bambutv.data.camera.sanitizeCameraError
+import tv.bambutv.data.camera.CameraPhase
+import tv.bambutv.data.camera.CameraSessionState
 import tv.bambutv.data.printer.MqttPhase
 import tv.bambutv.data.printer.MqttSessionState
-import tv.bambutv.data.printer.PrinterMqttSession
-import java.security.cert.CertificateException
-import javax.net.ssl.SSLHandshakeException
-
-private enum class PlaybackStatus(val label: String) {
-    DISCONNECTED("Disconnected"),
-    CONNECTING("Connecting"),
-    BUFFERING("Buffering"),
-    PLAYING("Playing"),
-    FAILED("Connection failed"),
-}
+import tv.bambutv.data.printer.TelemetrySource
+import tv.bambutv.data.session.PrinterConfiguration
+import tv.bambutv.data.session.PrinterSessionCoordinator
+import tv.bambutv.data.session.TelemetrySourceMode
 
 @Composable
-fun CameraProofScreen() {
-    val context = LocalContext.current
+internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator) {
     val hostFocusRequester = remember { FocusRequester() }
     val serialFocusRequester = remember { FocusRequester() }
     val accessCodeFocusRequester = remember { FocusRequester() }
@@ -95,114 +78,11 @@ fun CameraProofScreen() {
     var host by remember { mutableStateOf("") }
     var serial by remember { mutableStateOf("") }
     var accessCode by remember { mutableStateOf("") }
-    var player by remember { mutableStateOf<ExoPlayer?>(null) }
-    var status by remember { mutableStateOf(PlaybackStatus.DISCONNECTED) }
-    var diagnostic by remember { mutableStateOf<String?>(null) }
-    var resolution by remember { mutableStateOf<String?>(null) }
-    var firstFrameMs by remember { mutableStateOf<Long?>(null) }
-    var firstFrameRendered by remember { mutableStateOf(false) }
-    var connectionStartedAt by remember { mutableStateOf(0L) }
-    val mqttSession = remember(context) { PrinterMqttSession(context.applicationContext) }
-    val mqttState by mqttSession.state.collectAsState()
-
-    DisposableEffect(mqttSession) {
-        onDispose { mqttSession.close() }
-    }
-
-    val latestPlayer = rememberUpdatedState(player)
-    DisposableEffect(Unit) {
-        onDispose { latestPlayer.value?.release() }
-    }
-
-    fun disconnect() {
-        player?.release()
-        player = null
-        mqttSession.disconnect()
-        status = PlaybackStatus.DISCONNECTED
-        diagnostic = null
-        resolution = null
-        firstFrameMs = null
-        firstFrameRendered = false
-    }
-
-    fun connect() {
-        player?.release()
-        player = null
-        firstFrameRendered = false
-        firstFrameMs = null
-        resolution = null
-        diagnostic = null
-
-        val connectionSecrets = listOf(accessCode, serial)
-        val endpoint = try {
-            CameraEndpoint.create(host, serial, accessCode)
-        } catch (error: IllegalArgumentException) {
-            status = PlaybackStatus.FAILED
-            diagnostic = error.message
-            return
-        }
-
-        mqttSession.connect(host, serial, accessCode)
-
-        status = PlaybackStatus.CONNECTING
-        connectionStartedAt = android.os.SystemClock.elapsedRealtime()
-        try {
-            val socketFactory = BambuTlsSocketFactory(
-                context = context.applicationContext,
-                destinationHost = endpoint.destinationHost,
-                expectedIdentity = endpoint.deviceIdentity,
-            )
-            val mediaSource = RtspMediaSource.Factory()
-                .setForceUseRtpTcp(true)
-                .setSocketFactory(socketFactory)
-                .createMediaSource(MediaItem.fromUri(endpoint.mediaUri()))
-            val nextPlayer = ExoPlayer.Builder(context.applicationContext).build()
-            nextPlayer.addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_BUFFERING && !firstFrameRendered) {
-                        status = PlaybackStatus.BUFFERING
-                    }
-                }
-
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    if (isPlaying && firstFrameRendered) status = PlaybackStatus.PLAYING
-                }
-
-                override fun onRenderedFirstFrame() {
-                    firstFrameRendered = true
-                    firstFrameMs = android.os.SystemClock.elapsedRealtime() - connectionStartedAt
-                    status = PlaybackStatus.PLAYING
-                }
-
-                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                    if (videoSize.width > 0 && videoSize.height > 0) {
-                        resolution = "${videoSize.width} × ${videoSize.height}"
-                    }
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    status = PlaybackStatus.FAILED
-                    diagnostic = playbackDiagnostic(error, connectionSecrets)
-                }
-            })
-            player = nextPlayer
-            nextPlayer.setMediaSource(mediaSource)
-            nextPlayer.prepare()
-            nextPlayer.playWhenReady = true
-        } catch (error: Exception) {
-            status = PlaybackStatus.FAILED
-            diagnostic = sanitizeCameraError(error.message, listOf(accessCode, serial))
-                .ifBlank { "Could not create the secure camera connection." }
-        }
-    }
-
-    val cameraActive = status == PlaybackStatus.CONNECTING ||
-        status == PlaybackStatus.BUFFERING || status == PlaybackStatus.PLAYING
-    val mqttActive = mqttState.phase in setOf(
-        MqttPhase.CONNECTING, MqttPhase.SUBSCRIBING, MqttPhase.WAITING_FOR_DATA,
-        MqttPhase.LIVE, MqttPhase.STALE, MqttPhase.RECONNECTING,
-    )
-    val active = cameraActive || mqttActive
+    val ownerState by coordinator.state.collectAsState()
+    val mqttState by coordinator.mqttState.collectAsState()
+    val cameraState by coordinator.cameraState.collectAsState()
+    val fieldsLocked = ownerState.cameraDesired || ownerState.mqttDesired
+    val active = fieldsLocked
 
     Box(
         modifier = Modifier
@@ -231,6 +111,7 @@ fun CameraProofScreen() {
                     placeholder = "For example, 192.168.1.25",
                     value = host,
                     onValueChange = { host = it },
+                    enabled = !fieldsLocked,
                     focusRequester = hostFocusRequester,
                     onDpadDown = { serialFocusRequester.requestFocus() },
                     imeAction = ImeAction.Next,
@@ -241,6 +122,7 @@ fun CameraProofScreen() {
                     placeholder = "TLS certificate identity",
                     value = serial,
                     onValueChange = { serial = it },
+                    enabled = !fieldsLocked,
                     focusRequester = serialFocusRequester,
                     onDpadUp = { hostFocusRequester.requestFocus() },
                     onDpadDown = { accessCodeFocusRequester.requestFocus() },
@@ -252,6 +134,7 @@ fun CameraProofScreen() {
                     placeholder = "Held in memory for this session",
                     value = accessCode,
                     onValueChange = { accessCode = it },
+                    enabled = !fieldsLocked,
                     secret = true,
                     focusRequester = accessCodeFocusRequester,
                     onDpadUp = { serialFocusRequester.requestFocus() },
@@ -259,7 +142,10 @@ fun CameraProofScreen() {
                 )
 
                 Button(
-                    onClick = { if (active) disconnect() else connect() },
+                    onClick = {
+                        if (active) coordinator.stopAll()
+                        else coordinator.connectBoth(PrinterConfiguration(host, serial, accessCode))
+                    },
                     modifier = Modifier
                         .focusRequester(connectFocusRequester)
                         .onPreviewKeyEvent { event ->
@@ -281,7 +167,12 @@ fun CameraProofScreen() {
 
                 Button(
                     onClick = {
-                        if (mqttState.simulated) mqttSession.disconnect() else mqttSession.startSimulator()
+                        if (ownerState.sourceMode == TelemetrySourceMode.SIMULATED && ownerState.mqttDesired) {
+                            coordinator.stopSimulator()
+                        } else {
+                            accessCode = ""
+                            coordinator.startSimulator()
+                        }
                     },
                     modifier = Modifier
                         .focusRequester(simulatorFocusRequester)
@@ -297,7 +188,11 @@ fun CameraProofScreen() {
                         .fillMaxWidth()
                         .height(50.dp),
                 ) {
-                    Text(if (mqttState.simulated) "Stop simulation" else "Try simulated telemetry")
+                    Text(
+                        if (ownerState.sourceMode == TelemetrySourceMode.SIMULATED && ownerState.mqttDesired) {
+                            "Stop simulation"
+                        } else "Try simulated telemetry",
+                    )
                 }
 
                 Text(
@@ -325,7 +220,29 @@ fun CameraProofScreen() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Live camera", style = MaterialTheme.typography.headlineSmall, color = AppText)
-                    StatusLabel(status)
+                    StatusLabel(cameraState.phase)
+                    Button(
+                        enabled = ownerState.sourceMode != TelemetrySourceMode.SIMULATED,
+                        onClick = {
+                            if (cameraState.phase == CameraPhase.FAILED || cameraState.phase == CameraPhase.INTERRUPTED) {
+                                coordinator.retryCamera()
+                            } else if (ownerState.cameraDesired) {
+                                coordinator.stopCamera()
+                            } else {
+                                coordinator.retryCamera()
+                            }
+                        },
+                        modifier = Modifier.height(42.dp),
+                    ) {
+                        Text(
+                            when {
+                                ownerState.sourceMode == TelemetrySourceMode.SIMULATED -> "Camera off in simulation"
+                                cameraState.phase == CameraPhase.FAILED || cameraState.phase == CameraPhase.INTERRUPTED -> "Retry camera"
+                                ownerState.cameraDesired -> "Stop camera"
+                                else -> "Retry camera"
+                            },
+                        )
+                    }
                 }
 
                 Box(
@@ -337,27 +254,31 @@ fun CameraProofScreen() {
                         .border(1.dp, AppSurface, RoundedCornerShape(18.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (player != null) {
-                        CameraPlayer(player!!, Modifier.fillMaxSize())
+                    if (cameraState.player != null) {
+                        CameraPlayer(cameraState.player!!, Modifier.fillMaxSize())
                     }
-                    if (!firstFrameRendered) {
+                    if (!cameraState.hasRenderedFrame || cameraState.phase != CameraPhase.PLAYING) {
                         Column(
                             modifier = Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                when (status) {
-                                    PlaybackStatus.DISCONNECTED -> "Camera disconnected"
-                                    PlaybackStatus.CONNECTING -> "Opening validated TLS session…"
-                                    PlaybackStatus.BUFFERING -> "Waiting for the first decoded frame…"
-                                    PlaybackStatus.PLAYING -> "Waiting for video…"
-                                    PlaybackStatus.FAILED -> "Camera playback failed"
+                                when {
+                                    cameraState.phase == CameraPhase.STOPPED -> "Camera disconnected"
+                                    cameraState.phase == CameraPhase.CONNECTING -> "Opening validated TLS session…"
+                                    cameraState.phase == CameraPhase.BUFFERING -> "Waiting for the first decoded frame…"
+                                    cameraState.phase == CameraPhase.SUSPENDED -> "Camera paused in background"
+                                    cameraState.phase == CameraPhase.FAILED && cameraState.hasRenderedFrame -> "Last decoded frame · playback failed"
+                                    cameraState.phase == CameraPhase.FAILED -> "Camera playback failed"
+                                    cameraState.phase == CameraPhase.INTERRUPTED -> "Last decoded frame · stream interrupted"
+                                    cameraState.phase == CameraPhase.REBUFFERING -> "Last decoded frame · rebuffering"
+                                    else -> "Camera is not advancing"
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = AppText,
                             )
-                            if (status == PlaybackStatus.DISCONNECTED) {
+                            if (cameraState.phase == CameraPhase.STOPPED) {
                                 Text(
                                     "Enter the printer address, certificate serial and LAN access code.",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -376,7 +297,7 @@ fun CameraProofScreen() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        mqttState.diagnostic ?: "MQTT: ${mqttState.phase.label()}",
+                        mqttState.diagnostic ?: "MQTT: ${mqttState.phase.label()} · ${mqttState.source.label(mqttState.phase)}",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (mqttState.phase == MqttPhase.FAILED) AppError else AppMuted,
@@ -384,16 +305,26 @@ fun CameraProofScreen() {
                     )
                     Button(
                         onClick = {
-                            if (mqttActive) mqttSession.disconnect()
-                            else if (mqttState.simulated) mqttSession.disconnect()
-                            else mqttSession.connect(host, serial, accessCode)
+                            if (ownerState.sourceMode == TelemetrySourceMode.SIMULATED && ownerState.mqttDesired) {
+                                coordinator.stopSimulator()
+                            } else if (mqttState.phase == MqttPhase.FAILED) {
+                                coordinator.retryMqtt()
+                            } else if (ownerState.mqttDesired) {
+                                coordinator.stopMqtt()
+                            } else if (ownerState.sourceMode == TelemetrySourceMode.SIMULATED) {
+                                coordinator.startSimulator()
+                            } else {
+                                coordinator.retryMqtt()
+                            }
                         },
                         modifier = Modifier.height(42.dp),
                     ) {
                         Text(
                             when {
-                                mqttActive -> "Disconnect MQTT"
-                                mqttState.simulated -> "Stop simulation"
+                                ownerState.sourceMode == TelemetrySourceMode.SIMULATED && ownerState.mqttDesired -> "Stop simulation"
+                                ownerState.sourceMode == TelemetrySourceMode.SIMULATED -> "Start simulation"
+                                ownerState.mqttDesired && mqttState.phase == MqttPhase.FAILED -> "Retry MQTT"
+                                ownerState.mqttDesired -> "Disconnect MQTT"
                                 else -> "Retry MQTT"
                             },
                         )
@@ -406,18 +337,18 @@ fun CameraProofScreen() {
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     Text(
-                        resolution?.let { "Decoded size  $it" } ?: "Decoded size  —",
+                        cameraState.resolution?.let { "Decoded size  $it" } ?: "Decoded size  —",
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppMuted,
                     )
                     Text(
-                        firstFrameMs?.let { "First frame  ${it} ms" } ?: "First frame  —",
+                        cameraState.firstFrameMillis?.let { "First frame  ${it} ms" } ?: "First frame  —",
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppMuted,
                     )
                 }
 
-                if (!diagnostic.isNullOrBlank()) {
+                if (!cameraState.diagnostic.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -425,10 +356,10 @@ fun CameraProofScreen() {
                             .background(AppSurface),
                     ) {
                         Text(
-                            diagnostic.orEmpty(),
+                            cameraState.diagnostic.orEmpty(),
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (status == PlaybackStatus.FAILED) AppError else AppText,
+                            color = if (cameraState.phase == CameraPhase.FAILED) AppError else AppText,
                             lineHeight = 20.sp,
                         )
                     }
@@ -441,16 +372,17 @@ fun CameraProofScreen() {
 @Composable
 private fun TelemetryPanel(state: MqttSessionState) {
     fun value(field: String, raw: String?): String {
-        if (raw == null) return "—"
-        if (state.simulated) return "$raw  • SIMULATED"
-        return if (state.isFieldLive(field)) raw else "$raw  • stale"
+        if (raw == null) return "— · unavailable"
+        if (state.source == TelemetrySource.SIMULATOR) {
+            return "$raw  • SIMULATED${if (state.phase == MqttPhase.SIMULATED) "" else " (stopped)"}"
+        }
+        return if (state.isFieldLive(field)) "$raw  • live" else "$raw  • stale"
     }
     fun layerValue(): String {
         val current = state.telemetry.job.currentLayer
         val total = state.telemetry.job.totalLayers
         if (current == null && total == null) return "—"
-        val raw = "${current ?: "—"} / ${total ?: "—"}"
-        return value("layer", raw)
+        return "${value("layer", current?.toString())} / ${value("totalLayers", total?.toString())}"
     }
 
     Row(
@@ -488,6 +420,23 @@ private fun MqttPhase.label(): String = when (this) {
     MqttPhase.SIMULATED -> "SIMULATED"
 }
 
+private fun TelemetrySource.label(phase: MqttPhase): String = when (this) {
+    TelemetrySource.NONE -> "no source"
+    TelemetrySource.LIVE_PRINTER -> if (phase == MqttPhase.DISCONNECTED) "last-known live data" else "live source"
+    TelemetrySource.SIMULATOR -> if (phase == MqttPhase.SIMULATED) "SIMULATED" else "SIMULATED snapshot"
+}
+
+private fun CameraPhase.label(): String = when (this) {
+    CameraPhase.STOPPED -> "Disconnected"
+    CameraPhase.CONNECTING -> "Connecting"
+    CameraPhase.BUFFERING -> "Buffering"
+    CameraPhase.PLAYING -> "Playing"
+    CameraPhase.REBUFFERING -> "Rebuffering"
+    CameraPhase.INTERRUPTED -> "Interrupted"
+    CameraPhase.FAILED -> "Connection failed"
+    CameraPhase.SUSPENDED -> "Paused"
+}
+
 private fun formatMinutes(minutes: Int): String {
     val hours = minutes / 60
     val remainder = minutes % 60
@@ -503,6 +452,7 @@ private fun SetupField(
     placeholder: String,
     value: String,
     onValueChange: (String) -> Unit,
+    enabled: Boolean = true,
     secret: Boolean = false,
     focusRequester: FocusRequester,
     onDpadUp: (() -> Unit)? = null,
@@ -516,6 +466,7 @@ private fun SetupField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
+            enabled = enabled,
             modifier = Modifier
                 .focusRequester(focusRequester)
                 .onPreviewKeyEvent { event ->
@@ -569,12 +520,12 @@ private fun SetupField(
 }
 
 @Composable
-private fun StatusLabel(status: PlaybackStatus) {
+private fun StatusLabel(status: CameraPhase) {
     val color = when (status) {
-        PlaybackStatus.DISCONNECTED -> AppMuted
-        PlaybackStatus.CONNECTING, PlaybackStatus.BUFFERING -> AppWarning
-        PlaybackStatus.PLAYING -> BambuGreen
-        PlaybackStatus.FAILED -> AppError
+        CameraPhase.STOPPED, CameraPhase.SUSPENDED -> AppMuted
+        CameraPhase.CONNECTING, CameraPhase.BUFFERING, CameraPhase.REBUFFERING, CameraPhase.INTERRUPTED -> AppWarning
+        CameraPhase.PLAYING -> BambuGreen
+        CameraPhase.FAILED -> AppError
     }
     Box(
         modifier = Modifier
@@ -582,7 +533,7 @@ private fun StatusLabel(status: PlaybackStatus) {
             .background(AppSurface),
     ) {
         Text(
-            status.label,
+            status.label(),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = color,
@@ -609,39 +560,6 @@ private fun CameraPlayer(player: ExoPlayer, modifier: Modifier = Modifier) {
             view.visibility = View.VISIBLE
             view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         },
+        onRelease = { view -> view.player = null },
     )
-}
-
-private fun playbackDiagnostic(error: PlaybackException, secrets: Collection<String>): String {
-    val causes = generateSequence(error as Throwable?) { it.cause }.take(8).toList()
-    if (causes.any { it is SSLHandshakeException || it is CertificateException }) {
-        val tlsDetails = causes.mapNotNull { it.message }.joinToString(" ").lowercase()
-        return when {
-            "printer certificate identity does not match" in tlsDetails ||
-                "subject alternative" in tlsDetails || "hostname" in tlsDetails ->
-                "TLS rejected the printer identity. Check that the entered serial matches the printer certificate."
-            "trust anchor" in tlsDetails || "certification path" in tlsDetails || "issuer" in tlsDetails ->
-                "TLS could not validate the certificate chain with the bundled Bambu CA certificates."
-            "expired" in tlsDetails || "not yet valid" in tlsDetails ->
-                "TLS rejected the printer certificate because its validity period does not include the current date."
-            else ->
-                "TLS validation failed. Check the Bambu CA chain and that the entered serial matches the printer certificate."
-        }
-    }
-    if (causes.any { it.message.orEmpty().contains("401") }) {
-        return "The printer rejected the LAN access code during RTSP Digest authentication."
-    }
-    if (causes.any { it.message.orEmpty().contains("461") }) {
-        return "The printer did not accept interleaved RTP over TCP."
-    }
-    if (causes.any { it is ParserException }) {
-        return "Media3 could not parse the RTSP/SDP stream. H.264 playback requires SPS/PPS data in the SDP fmtp attribute."
-    }
-
-    val details = sanitizeCameraError(causes.mapNotNull { it.message }.joinToString(" — "), secrets)
-    return if (details.isBlank()) {
-        "Camera playback failed. Check network access, the access code and the printer stream."
-    } else {
-        "Camera playback failed. $details"
-    }
 }

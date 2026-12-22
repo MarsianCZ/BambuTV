@@ -87,6 +87,7 @@ class PrinterTelemetryReducerTest {
         val reconnecting = MqttSessionState(
             phase = MqttPhase.LIVE,
             telemetry = telemetry,
+            source = TelemetrySource.LIVE_PRINTER,
             connectionStartedAtMillis = 200,
             clockMillis = 300,
         )
@@ -106,10 +107,75 @@ class PrinterTelemetryReducerTest {
         val state = MqttSessionState(
             phase = MqttPhase.STALE,
             telemetry = unrelated,
+            source = TelemetrySource.LIVE_PRINTER,
             connectionStartedAtMillis = 50,
             clockMillis = 20_000,
         )
         assertFalse(state.isFieldLive("progress"))
         assertEquals(100L, unrelated.observedAtMillis["progress"])
+    }
+
+    @Test
+    fun compositeLayerReadingTracksCurrentAndTotalFreshnessIndependently() {
+        val telemetry = reducer.reduce(
+            PrinterTelemetry(),
+            """{"print":{"3D":{"layer_num":10,"total_layer_num":200}}}""",
+            100,
+        ).telemetry
+        val currentOnlyRefresh = reducer.reduce(telemetry, """{"print":{"3D":{"layer_num":11}}}""", 19_900).telemetry
+        val state = MqttSessionState(
+            phase = MqttPhase.LIVE,
+            telemetry = currentOnlyRefresh,
+            source = TelemetrySource.LIVE_PRINTER,
+            connectionStartedAtMillis = 50,
+            clockMillis = 20_000,
+        )
+
+        assertTrue(state.isFieldLive("layer"))
+        assertFalse(state.isFieldLive("totalLayers"))
+    }
+
+    @Test
+    fun sourceSwitchClearsTelemetryAndStoppedSimulatorKeepsSimulatorProvenance() {
+        val real = reducer.reduce(PrinterTelemetry(), """{"print":{"mc_percent":62}}""", 1_000).telemetry
+        val live = MqttSessionState(
+            phase = MqttPhase.LIVE,
+            telemetry = real,
+            source = TelemetrySource.LIVE_PRINTER,
+            sourceIdentity = "TVTEST123",
+        )
+        val simulation = live.selectSource(TelemetrySource.SIMULATOR).copy(phase = MqttPhase.SIMULATED)
+        val simulatedPartial = reducer.reduce(simulation.telemetry, """{"print":{"bed_temper":60}}""", 2_000).telemetry
+        val stopped = simulation.copy(
+            phase = MqttPhase.DISCONNECTED,
+            telemetry = simulatedPartial,
+            source = TelemetrySource.SIMULATOR,
+        )
+        val switchedBackToLive = stopped.selectSource(TelemetrySource.LIVE_PRINTER, "TVTEST123")
+
+        assertTrue(simulation.telemetry.observedAtMillis.isEmpty())
+        assertEquals(null, simulation.telemetry.job.progressPercent)
+        assertEquals(TelemetrySource.SIMULATOR, stopped.source)
+        assertEquals(60.0, stopped.telemetry.temperatures.bedTemperatureC!!, 0.0)
+        assertTrue(switchedBackToLive.telemetry.observedAtMillis.isEmpty())
+        assertEquals(TelemetrySource.LIVE_PRINTER, switchedBackToLive.source)
+    }
+
+    @Test
+    fun changingPrinterSerialClearsLiveLastKnownSnapshot() {
+        val telemetry = reducer.reduce(PrinterTelemetry(), """{"print":{"mc_percent":62}}""", 1_000).telemetry
+        val currentPrinter = MqttSessionState(
+            phase = MqttPhase.DISCONNECTED,
+            telemetry = telemetry,
+            source = TelemetrySource.LIVE_PRINTER,
+            sourceIdentity = "TVTEST123",
+        )
+
+        val samePrinter = currentPrinter.selectSource(TelemetrySource.LIVE_PRINTER, "TVTEST123")
+        val differentPrinter = currentPrinter.selectSource(TelemetrySource.LIVE_PRINTER, "TVTEST456")
+
+        assertEquals(telemetry, samePrinter.telemetry)
+        assertTrue(differentPrinter.telemetry.observedAtMillis.isEmpty())
+        assertEquals("TVTEST456", differentPrinter.sourceIdentity)
     }
 }

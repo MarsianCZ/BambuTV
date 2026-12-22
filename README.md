@@ -18,12 +18,13 @@ The initial release will focus on monitoring a single printer. Printer controls,
 
 - [Application design and development roadmap](docs/design.md) — scope, TV experience, architecture, candidate protocols, technical validation and milestones.
 - [Android MQTT integration](docs/mqtt-integration.md) — implementation, security model, verification record and limitations.
+- [Printer session lifecycle](docs/session-lifecycle.md) — lifecycle owner, channel cleanup, provenance and verification record.
 - [Connectivity proof of concept tools](Tools/README.md) — local network diagnostics for MQTT and camera connectivity.
 - [Connectivity findings](docs/connectivity-findings.md) — verified results, assumptions and pending hardware checks.
 
 ## Project status
 
-Milestone 2 now includes a foreground, read-only HiveMQ MQTT 1.4.2 integration, defensive telemetry reduction, per-field stale tracking, and a simulated source on the existing camera proof screen. All 25 unit tests and the debug build pass. The user confirmed that changing live MQTT telemetry and camera playback ran together on the API 34 ARM64 Android TV emulator, then stopped both channels; a later screen inspection showed the expected disconnected state and stale retained readings. The configured printer endpoint returned authenticated H.264 media over RTSPS. The endpoint model is not independently confirmed as the target X2D. Physical-TV compatibility and playback measurements remain unverified. See [connectivity findings](docs/connectivity-findings.md) and the [MQTT integration record](docs/mqtt-integration.md) for results and limitations.
+Milestone 2 now includes a lifecycle-aware session coordinator above independent read-only MQTT and Media3 camera sessions. Telemetry source provenance is retained across stop and source changes clear prior-source snapshots; camera rebuffering and failure are distinct from active playback. All 38 unit tests and the debug build pass. The API 34 ARM64 Android TV emulator verified D-pad access to simulation, simulator labeling and stop, source switching without carrying fixture data, and foreground suspend/resume and explicit-stop behavior. The configured printer endpoint returned authenticated H.264 media over RTSPS, and the user previously confirmed joint live MQTT/camera playback. That live session was not revalidated during this lifecycle stage. The endpoint model is not independently confirmed as the target X2D. Physical-TV compatibility and playback measurements remain unverified. See [connectivity findings](docs/connectivity-findings.md), [MQTT integration](docs/mqtt-integration.md), and the [session lifecycle record](docs/session-lifecycle.md) for details.
 
 ## Android app build and install
 

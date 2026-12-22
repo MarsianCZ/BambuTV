@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Living design and roadmap. The camera proof of concept now includes a foreground read-only MQTT integration, field-aware telemetry state, and a synthetic source. All 25 unit tests and the Android debug build pass. The user confirmed simultaneous camera playback and changing MQTT telemetry on the API 34 ARM64 Android TV emulator, then stopped both channels; a later screen inspection showed disconnected state and stale retained readings. No physical TV has been tested, and the configured endpoint is not independently confirmed as an X2D.
+**Status:** Living design and roadmap. Milestone 2 now has a foreground-owned read-only MQTT and camera foundation. All 38 unit tests and the Android debug build pass. The API 34 ARM64 Android TV emulator verified D-pad simulator access, synthetic provenance, source switching, foreground suspension/resume and explicit stop. The user previously confirmed simultaneous camera playback and changing MQTT telemetry on this emulator; that live session was not revalidated during the lifecycle stage. No physical TV has been tested, and the configured endpoint is not independently confirmed as an X2D.
 
 ## 1. Purpose and scope
 
@@ -184,7 +184,7 @@ MQTT report -> parse -> merge into printer state -> StateFlow
 Video connection -> video source / player ------------> Camera view
 ```
 
-The `PrinterMqttSession` owns MQTT and simulator work on a single background executor and exposes immutable state through `StateFlow`; Compose disposes it when the screen ends. Media3 keeps its separate player and status. Unknown measurements use nullable domain fields and render as unavailable. Per-field timestamps preserve the last-known snapshot but mark it stale after disconnect or reconnect until that field is refreshed.
+An Activity-scoped ViewModel retains `PrinterSessionCoordinator` across configuration recreation. Activity start/stop defines the foreground boundary; backgrounding suspends both channels, cancels MQTT retry/freshness/simulator tasks and releases the Media3 player. The coordinator retains channel intent and the validated in-memory configuration, then resumes only channels that remain desired. `PrinterMqttSession` owns the MQTT client, freshness timer, bounded retry and simulator timer on one executor. `Media3CameraSession` owns player creation, secure socket setup, playback callbacks and release on the main looper. Compose observes immutable owner, MQTT and camera state and only attaches a player surface. Camera and MQTT stop/retry independently. Unknown measurements use nullable fields and render as unavailable. Per-field elapsed-time timestamps mark retained live values stale after disconnect and after each reconnect attempt until that field is refreshed. Synthetic snapshots keep simulator provenance after stop and are cleared when the source changes.
 
 The app should collect state and manage resources according to the Android activity/application lifecycle. Continuous background monitoring and background alerts are future work requiring separate evaluation of TV OS constraints and permissions.
 
@@ -234,15 +234,17 @@ Before building the full application:
 
 ### Milestone 2 — live single-printer monitoring (MVP)
 
-The read-only MQTT client and minimal telemetry proof screen are implemented. The user confirmed the live joint emulator check succeeded. Physical-TV checks remain deferred.
+The read-only MQTT client, minimal telemetry proof screen and lifecycle-aware session foundation are implemented. The user confirmed the live joint emulator check succeeded in the prior stage; this implementation stage rechecked simulator and lifecycle behavior without entering printer credentials. Physical-TV checks remain deferred.
 
 - [x] Integrate HiveMQ MQTT 1.4.2 with Bambu CA trust and serial-aware identity validation; keep the camera player and MQTT lifecycles independent.
 - [x] Subscribe only to the per-printer report topic at QoS 0 and wait for SUBACK; send no MQTT publish or printer-control command.
 - [x] Add partial-report merging, explicit unavailable values, per-field stale tracking, and a clearly labeled deterministic simulator.
-- [x] Pass local unit tests for telemetry parsing/freshness and controlled TLS/MQTT CONNECT and SUBACK behavior, including untrusted CA and identity rejection.
+- [x] Pass 38 local unit tests for telemetry parsing/freshness, source provenance, camera playback states, coordinator lifecycle/retry, and controlled TLS/MQTT CONNECT and SUBACK behavior, including untrusted CA and identity rejection with independent endpoint packet observations.
 - [x] Build, install, and launch the app on the Android TV API 34 ARM64 emulator.
 - [x] Verify changing MQTT telemetry while the live camera plays on the API 34 ARM64 Android TV emulator (user-confirmed on 2026-12-22).
-- [ ] Verify camera/MQTT failure isolation and real-device reconnect behavior.
+- [x] Stabilize session ownership, source provenance, freshness, retry cancellation, foreground lifecycle, and controlled TLS rejection tests. See [session lifecycle record](session-lifecycle.md).
+- [x] Verify D-pad simulator access, provenance after stop, source switch clearing, foreground suspend/resume and explicit-stop behavior on the API 34 ARM64 Android TV emulator.
+- [ ] Verify live camera/MQTT failure isolation and network interruption/retry in the emulator. Unit tests cover independent failures and bounded retry policy; no live credentials were entered during this stage.
 - [ ] Complete persistent credential storage and the final dashboard; deferred by the task scope.
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
 
