@@ -8,16 +8,23 @@ import org.junit.Test
 
 class CameraEndpointTest {
     @Test
-    fun routesToAddressWhileUsingSerialAsUriHost() {
+    fun usesDirectRtspsAddressAndKeepsSerialAsTlsIdentity() {
         val endpoint = CameraEndpoint.create(" 192.0.2.10 ", "TVTEST123", "synthetic-code")
         val uri = URI(endpoint.mediaUri())
 
         assertEquals("192.0.2.10", endpoint.destinationHost)
         assertEquals("TVTEST123", endpoint.deviceIdentity)
-        assertEquals("rtsp", uri.scheme)
-        assertEquals("TVTEST123", uri.host)
+        assertEquals("rtsps", uri.scheme)
+        assertEquals("192.0.2.10", uri.host)
         assertEquals(322, uri.port)
         assertEquals("/streaming/live/1", uri.path)
+    }
+
+    @Test
+    fun bracketsIpv6AddressInRtspsUri() {
+        val endpoint = CameraEndpoint.create("2001:db8::10", "TVTEST123", "synthetic-code")
+
+        assertTrue(endpoint.mediaUri().contains("@[2001:db8::10]:322/streaming/live/1"))
     }
 
     @Test

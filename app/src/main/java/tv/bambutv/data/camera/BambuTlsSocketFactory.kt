@@ -19,8 +19,8 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Routes Media3's RTSP socket to the user-entered address while using the serial as the TLS peer
- * identity. Media3's RTSP source has no RTSPS mode, so this factory is always installed and upgrades
- * its single RTSP/RTP-interleaved TCP connection to TLS before RTSP bytes are sent.
+ * identity. Media3 does not create TLS sockets from the RTSPS URI scheme itself, so this factory is
+ * installed to upgrade its RTSP/RTP-interleaved TCP connection to TLS before RTSP bytes are sent.
  */
 internal class BambuTlsSocketFactory(
     context: Context,
@@ -118,8 +118,8 @@ internal class BambuTlsSocketFactory(
             localAddress: InetAddress?,
             localPort: Int,
         ): Socket {
-            if (!host.equals(expectedIdentity, ignoreCase = true)) {
-                throw IOException("RTSP requested an unexpected TLS identity.")
+            if (!normalizeHost(host).equals(normalizeHost(destinationHost), ignoreCase = true)) {
+                throw IOException("RTSP requested an unexpected printer address.")
             }
 
             val transport = Socket()
@@ -147,6 +147,8 @@ internal class BambuTlsSocketFactory(
 
         companion object {
             private const val CONNECT_TIMEOUT_MS = 8_000
+
+            private fun normalizeHost(host: String): String = host.removeSurrounding("[", "]")
         }
     }
 }

@@ -8,9 +8,9 @@ internal class CameraEndpoint private constructor(
     val deviceIdentity: String,
     private val accessCode: String,
 ) {
-    /** Media3 parses RTSP URIs, while the supplied socket factory upgrades the connection to TLS. */
+    /** Starts directly at the RTSPS endpoint so the printer cannot redirect to a different path. */
     fun mediaUri(): String =
-        "rtsp://bblp:${encodeUserInfoComponent(accessCode)}@$deviceIdentity:322/streaming/live/1"
+        "rtsps://bblp:${encodeUserInfoComponent(accessCode)}@${uriHost(destinationHost)}:322/streaming/live/1"
 
     override fun toString(): String =
         "CameraEndpoint(destinationHost=$destinationHost, deviceIdentity=$deviceIdentity, accessCode=<redacted>)"
@@ -58,6 +58,9 @@ internal class CameraEndpoint private constructor(
                 }
             }
         }
+
+        private fun uriHost(host: String): String =
+            if (host.contains(':')) "[$host]" else host
     }
 }
 
