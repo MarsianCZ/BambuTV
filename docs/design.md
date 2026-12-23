@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Living design and roadmap. Milestone 2 now has a foreground-owned read-only MQTT and camera foundation. All 38 unit tests and the Android debug build pass. The API 34 ARM64 Android TV emulator verified D-pad simulator access, synthetic provenance, source switching, foreground suspension/resume and explicit stop. The user previously confirmed simultaneous camera playback and changing MQTT telemetry on this emulator; that live session was not revalidated during the lifecycle stage. No physical TV has been tested, and the configured endpoint is not independently confirmed as an X2D.
+**Status:** Milestone 2 includes the TV dashboard, full-screen camera and diagnostics on the foreground-owned MQTT and Media3 foundation. Persistent setup and target-hardware validation are open.
 
 ## 1. Purpose and scope
 
@@ -68,10 +68,9 @@ This wireframe is illustrative; the layout and proportions are not final. Values
 
 ### Setup and navigation
 
-- First launch: set up the printer connection with display name, host/IP address, printer serial number and LAN access code, subject to the authentication requirements confirmed by the proof of concept.
-- Show connectivity and validation feedback, and retain previously configured settings securely.
-- Configure the printer through a settings screen if the host or credentials change. Start with manual setup; consider discovery later.
-- All essential actions must be reachable using directional navigation, Select and Back; touch or mouse input must not be required.
+- First launch opens the dashboard with disconnected channels. Open **Setup & diagnostics** to enter a host, certificate serial and masked LAN access code. Select opens an on-screen editor. Connection configuration lives in memory.
+- Use D-pad and Select to start or stop simulation, inspect channel diagnostics, retry or disconnect either channel, or disconnect both channels. Retry actions require an in-memory printer configuration. Persistent setup and discovery remain future work.
+- Back from diagnostics or full-screen camera restores focus to the dashboard control that opened it. The full-screen telemetry overlay uses a focused Show or Hide telemetry button.
 
 ### Future printer controls
 
@@ -133,7 +132,7 @@ The access code and serial number above are placeholders; a real connection URI 
 | --- | --- |
 | Platform and language | Native Android TV / Google TV, Kotlin, Android Gradle Plugin 9.2.1, compile/target SDK 37, min SDK 26 |
 | UI | Jetpack Compose for TV, Compose BOM 2026.09.00, TV Material 1.1.0, Activity Compose 1.13.0 |
-| Presentation | Compose camera proof-of-concept screen. ViewModel and immutable state architecture remain planned for telemetry/dashboard work |
+| Presentation | Compose dashboard, full-screen camera and diagnostics with immutable session state in an Activity-scoped ViewModel |
 | Video | AndroidX Media3 1.11.1 ExoPlayer and RTSP module, with a custom TLS `SSLSocketFactory` adapter |
 | Tests | JUnit 4.13.2 unit tests for camera endpoints, certificate identity, telemetry reduction/freshness, and controlled HiveMQ TLS/MQTT endpoints |
 | Build | Gradle Wrapper 9.4.1 and Kotlin Compose compiler plugin 2.2.10, using AGP's built-in Kotlin support |
@@ -152,7 +151,7 @@ Milestone 1 dependency versions are pinned in `gradle/libs.versions.toml`. Compo
 
 ```text
 app (TV shell, navigation, dependency wiring)
-  features/dashboard, camera, settings [later: diagnostics, controls]
+  features/dashboard, camera, diagnostics [later: persistent setup, controls]
       ViewModels -> printer-api
                         ^
                         |
@@ -170,7 +169,7 @@ app (TV shell, navigation, dependency wiring)
 - `app` / `features`: Compose for TV screens, navigation, ViewModels and application-level orchestration. Use the same interfaces with either a simulator or physical printer.
 - `docs`: design, protocol investigation results and significant architecture decisions.
 
-These are logical boundaries first; the current proof screen keeps the foreground MQTT session and reducer in the app module. Introduce physical Gradle modules where they provide value, rather than creating all modules before the proof of concept.
+These are logical boundaries within the single app module.
 
 ### State and lifecycle
 
@@ -179,12 +178,14 @@ The intended data flow is:
 ```text
 MQTT report -> parse -> merge into printer state -> StateFlow
                                                       |
-                                       Compose proof screen / UI
+                                       Dashboard, full-screen camera and diagnostics
 
 Video connection -> video source / player ------------> Camera view
 ```
 
 An Activity-scoped ViewModel retains `PrinterSessionCoordinator` across configuration recreation. Activity start/stop defines the foreground boundary; backgrounding suspends both channels, cancels MQTT retry/freshness/simulator tasks and releases the Media3 player. The coordinator retains channel intent and the validated in-memory configuration, then resumes only channels that remain desired. `PrinterMqttSession` owns the MQTT client, freshness timer, bounded retry and simulator timer on one executor. `Media3CameraSession` owns player creation, secure socket setup, playback callbacks and release on the main looper. Compose observes immutable owner, MQTT and camera state and only attaches a player surface. Camera and MQTT stop/retry independently. Unknown measurements use nullable fields and render as unavailable. Per-field elapsed-time timestamps mark retained live values stale after disconnect and after each reconnect attempt until that field is refreshed. Synthetic snapshots keep simulator provenance after stop and are cleared when the source changes.
+
+Navigation changes screen and focus state within the Activity. Each camera view attaches a surface to the existing Media3 player and clears its view binding on disposal. The camera session retains the player until explicit disconnect, retry, source change or background suspension. Playback is shown as live after a decoded frame and an active playback callback. Stream end and terminal errors require manual retry, and subsequent callbacks preserve the terminal status. The synthetic camera preview is a local illustration with separate unavailable and interrupted states.
 
 The app should collect state and manage resources according to the Android activity/application lifecycle. Continuous background monitoring and background alerts are future work requiring separate evaluation of TV OS constraints and permissions.
 
@@ -230,11 +231,11 @@ Before building the full application:
 - [x] Verify decoded live camera playback in the Android TV emulator (user-reported success on 2026-12-22).
 - [ ] Verify decoded playback, invalid-certificate and wrong-identity rejection, time to first frame, resolution, stability, and reconnection on an actual X2D and TCL 55C8L. The configured endpoint is not independently identified as the target X2D.
 - [x] Add the minimal printer/job/temperature/AMS telemetry model and deterministic simulator in the subsequent MQTT proof-of-concept work.
-- [ ] Complete the final dashboard and persistent secure setup; both are explicitly deferred from this integration task.
+- [ ] Add persistent secure setup.
 
 ### Milestone 2 — live single-printer monitoring (MVP)
 
-The read-only MQTT client, minimal telemetry proof screen and lifecycle-aware session foundation are implemented. The user confirmed the live joint emulator check succeeded in the prior stage; this implementation stage rechecked simulator and lifecycle behavior without entering printer credentials. Physical-TV checks remain deferred.
+The dashboard, full-screen camera and diagnostics use the existing read-only MQTT and Media3 sessions. The user confirmed live joint playback and telemetry in the earlier connectivity stage. This dashboard stage used the simulator and a controlled loopback endpoint.
 
 - [x] Integrate HiveMQ MQTT 1.4.2 with Bambu CA trust and serial-aware identity validation; keep the camera player and MQTT lifecycles independent.
 - [x] Subscribe only to the per-printer report topic at QoS 0 and wait for SUBACK; send no MQTT publish or printer-control command.
@@ -244,9 +245,14 @@ The read-only MQTT client, minimal telemetry proof screen and lifecycle-aware se
 - [x] Verify changing MQTT telemetry while the live camera plays on the API 34 ARM64 Android TV emulator (user-confirmed on 2026-12-22).
 - [x] Stabilize session ownership, source provenance, freshness, retry cancellation, foreground lifecycle, and controlled TLS rejection tests. See [session lifecycle record](session-lifecycle.md).
 - [x] Verify D-pad simulator access, provenance after stop, source switch clearing, foreground suspend/resume and explicit-stop behavior on the API 34 ARM64 Android TV emulator.
-- [ ] Verify live camera/MQTT failure isolation and network interruption/retry in the emulator. Unit tests cover independent failures and bounded retry policy; no live credentials were entered during this stage.
-- [ ] Complete persistent credential storage and the final dashboard; deferred by the task scope.
+- [ ] Verify failure isolation and reconnect with a running RTSPS stream and live MQTT telemetry. Unit tests cover independent failures and bounded retry. The dashboard stage used synthetic inputs and closed emulator loopback ports.
+- [x] Implement the dashboard, camera overlay and remote navigation with in-memory diagnostics setup and deterministic scenarios.
+- [ ] Add persistent credential storage.
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
+
+The dashboard-stage Gradle run passed all 44 unit tests and assembled the debug APK. Unit coverage includes freshness and estimated completion, simulator scenarios, first-frame gating, terminal camera callbacks and channel isolation.
+
+On the Android TV API 34 ARM64 emulator at 1280 × 720, D-pad checks covered the three screens, overlay toggling, Back and focus restoration, masked setup, all simulator scenarios, and simulator foreground resume and explicit stop. Screenshot review covered the dashboard, camera and diagnostics layouts. A controlled closed loopback connection exercised the real Media3 player and the MQTT reconnect path. SurfaceFlinger showed new view surfaces during navigation. Media3 logged one player initialization across those changes and one release after explicit disconnect. This check covered view changes in the failed-stream state. Active decoded RTSPS playback across screen changes and combined live reconnect remain unverified in this stage. No physical TV or printer was used.
 
 ### Milestone 3 — optional extensions
 

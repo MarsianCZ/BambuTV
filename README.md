@@ -4,13 +4,13 @@ Google TV app for monitoring Bambu Lab 3D printers.
 
 BambuTV is intended to provide an at-a-glance view of an ongoing print from the couch, with live camera footage and printer telemetry on a TV-friendly dashboard. The initial target is the Bambu Lab X2D running on the same local network as a Google TV device (TCL 55C8L).
 
-## Planned features
+## Features
 
 - Live printer camera and print status, progress, remaining time and layer information.
 - Nozzle and bed temperatures, and AMS/filament status where available.
 - Full-screen camera view with an optional telemetry overlay.
 - Remote-control navigation and a dark, readable, ten-foot interface.
-- Local-first connectivity, subject to verification against the printer firmware.
+- Local read-only monitoring for one printer. Compatibility with the target X2D and TCL television is pending.
 
 The initial release will focus on monitoring a single printer. Printer controls, notifications, multiple printers and historical statistics are potential extensions.
 
@@ -24,7 +24,13 @@ The initial release will focus on monitoring a single printer. Printer controls,
 
 ## Project status
 
-Milestone 2 now includes a lifecycle-aware session coordinator above independent read-only MQTT and Media3 camera sessions. Telemetry source provenance is retained across stop and source changes clear prior-source snapshots; camera rebuffering and failure are distinct from active playback. All 38 unit tests and the debug build pass. The API 34 ARM64 Android TV emulator verified D-pad access to simulation, simulator labeling and stop, source switching without carrying fixture data, and foreground suspend/resume and explicit-stop behavior. The configured printer endpoint returned authenticated H.264 media over RTSPS, and the user previously confirmed joint live MQTT/camera playback. That live session was not revalidated during this lifecycle stage. The endpoint model is not independently confirmed as the target X2D. Physical-TV compatibility and playback measurements remain unverified. See [connectivity findings](docs/connectivity-findings.md), [MQTT integration](docs/mqtt-integration.md), and the [session lifecycle record](docs/session-lifecycle.md) for details.
+The app opens on the TV dashboard. Open **Full-screen camera** for an aspect-ratio-preserving view with a Select-controlled telemetry overlay. **Setup & diagnostics** provides manual setup, separate MQTT and camera retry and disconnect controls, and camera resolution and first-frame timing. Back returns to the dashboard and restores focus to the control that opened the screen.
+
+Select **Start simulation** to use BambuTV without a printer. In diagnostics, **Next** cycles through printing, idle, paused, completed, printer error, unknown state, missing and stale readings, MQTT failure, and unavailable and interrupted camera scenarios. The synthetic preview runs locally. Stopped simulation retains its labeled snapshot and removes the preview.
+
+The three screens share one foreground-owned printer session. The dashboard displays stale fields explicitly and estimates finish time only from fresh printing state and remaining time. Real printer connection settings and the masked LAN access code are held in memory.
+
+All 44 unit tests and the debug APK build passed on Windows ARM64. The API 34 ARM64 Android TV emulator was used at 1280 × 720. See the [design and roadmap](docs/design.md) for the verification record and outstanding device work.
 
 ## Android app build and install
 
@@ -43,7 +49,7 @@ When an Android TV emulator or TV is connected through ADB, install and launch t
 
 ```powershell
 adb install -r app\build\outputs\apk\debug\app-debug.apk
-adb shell monkey -p tv.bambutv 1
+adb shell monkey -p cz.marsian.bambutv 1
 ```
 
 For wireless ADB on a physical TV, enable developer options and wireless debugging on the TV, pair using the pairing address and code shown there, then connect to the separate ADB connection address:
@@ -53,7 +59,11 @@ adb pair <tv-ip>:<pairing-port>
 adb connect <tv-ip>:<adb-port>
 ```
 
-The proof screen accepts a printer address, certificate serial, and masked LAN access code for one in-memory session. Camera and MQTT have independent states and disconnect controls; MQTT subscribes only to printer reports. The simulator is clearly labeled, and credentials are not saved. Persistent credential storage and the final dashboard remain out of scope. Detailed checks and limitations are in [connectivity findings](docs/connectivity-findings.md) and [MQTT integration](docs/mqtt-integration.md).
+With the debug app installed, run the remote-navigation regression on a dedicated emulator. This test restarts the app and uses its simulator and closed loopback ports.
+
+```powershell
+.\Tools\tests\test_tv_navigation.ps1 -Serial emulator-5554
+```
 
 ## License
 

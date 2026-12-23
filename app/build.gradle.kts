@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "tv.bambutv"
+    namespace = "cz.marsian.bambutv"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "tv.bambutv"
+        applicationId = "cz.marsian.bambutv"
         minSdk = 26
         targetSdk = 37
         versionCode = 1

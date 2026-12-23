@@ -1,0 +1,170 @@
+param(
+    [Parameter(Mandatory)]
+    [ValidatePattern('^emulator-\d+$')]
+    [string] $Serial,
+    [string] $Adb = "$env:LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe"
+)
+
+$ErrorActionPreference = 'Stop'
+$app = 'cz.marsian.bambutv'
+$activity = "$app/.MainActivity"
+$dumpPath = "/data/local/tmp/bambutv-ui-$PID.xml"
+
+function Invoke-TvAdb {
+    & $Adb -s $Serial @args
+    if ($LASTEXITCODE -ne 0) { throw "ADB failed on $Serial." }
+}
+
+function Send-RemoteKey {
+    foreach ($key in $args) {
+        Invoke-TvAdb shell input keyevent "KEYCODE_$key"
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Read-Screen {
+    Invoke-TvAdb shell uiautomator dump $dumpPath | Out-Null
+    [xml] (Invoke-TvAdb shell cat $dumpPath)
+}
+
+function Assert-Text($screen, [string] $text, [switch] $Absent) {
+    $present = @($screen.SelectNodes('//node/@text') | Where-Object Value -EQ $text).Count -gt 0
+    if ($present -eq $Absent.IsPresent) { throw "Unexpected visibility for '$text'." }
+}
+
+function Assert-Focus($screen, [string] $label) {
+    $node = $screen.SelectSingleNode('//node[@focused="true"]')
+    $labels = if ($node) { $node.SelectNodes('.//@text') | Where-Object Value | Select-Object -ExpandProperty Value }
+    if ($label -notin $labels) {
+        throw "Expected D-pad focus on '$label'. Focus was '$($labels -join ' ')'."
+    }
+}
+
+function Read-Progress($screen) {
+    $progress = @($screen.SelectNodes('//node/@text') | Where-Object Value -Match '^\d+%$')
+    if ($progress.Count -ne 1) { throw 'Expected one active print progress value.' }
+    [int] ($progress[0].Value.TrimEnd('%'))
+}
+
+try {
+    Invoke-TvAdb shell am force-stop $app
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    $screen = Read-Screen
+    Assert-Focus $screen 'Full-screen camera'
+
+    Send-RemoteKey DPAD_RIGHT DPAD_RIGHT DPAD_CENTER
+    Start-Sleep -Seconds 7
+    $screen = Read-Screen
+    Assert-Text $screen "SIMULATED $([char]0xB7) Printing"
+    $beforeNavigation = Read-Progress $screen
+    if ($beforeNavigation -le 42) { throw 'The printing fixture did not advance.' }
+
+    Send-RemoteKey DPAD_LEFT DPAD_LEFT DPAD_CENTER
+    Assert-Focus (Read-Screen) 'Hide telemetry'
+    Send-RemoteKey DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Show telemetry'
+    Assert-Text $screen 'Synthetic camera preview'
+    Assert-Text $screen 'Remaining  1h 14m' -Absent
+
+    Send-RemoteKey BACK
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Back to dashboard'
+    Assert-Text $screen 'Retry camera' -Absent
+    Assert-Text $screen 'Retry MQTT' -Absent
+
+    Send-RemoteKey BACK
+    $screen = Read-Screen
+    Assert-Focus $screen 'Setup & diagnostics'
+    if ((Read-Progress $screen) -lt $beforeNavigation) { throw 'Navigation restarted the simulator.' }
+
+    Send-RemoteKey HOME
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    $screen = Read-Screen
+    Assert-Text $screen "SIMULATED $([char]0xB7) Printing"
+    $null = Read-Progress $screen
+
+    # Focus can default to the first dashboard control when the activity resumes.
+    $screen = Read-Screen
+    $focused = $screen.SelectSingleNode('//node[@focused="true"]')
+    if ($focused.SelectNodes('.//@text') | Where-Object Value -EQ 'Full-screen camera') {
+        Send-RemoteKey DPAD_RIGHT
+    }
+    Send-RemoteKey DPAD_RIGHT
+    Assert-Focus (Read-Screen) 'Stop simulation'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) "SIMULATED $([char]0xB7) Stopped"
+    Send-RemoteKey HOME
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    $screen = Read-Screen
+    Assert-Text $screen "SIMULATED $([char]0xB7) Stopped"
+    Assert-Text $screen 'Synthetic camera preview' -Absent
+    Write-Output 'TV navigation, focus restoration, overlay, simulator continuity and explicit stop passed.'
+
+    Invoke-TvAdb shell am force-stop $app
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN
+    Assert-Focus (Read-Screen) 'Start simulation'
+    Send-RemoteKey DPAD_CENTER DPAD_RIGHT
+    Assert-Focus (Read-Screen) 'Next'
+    foreach ($scenario in @(
+        'Idle', 'Paused', 'Completed', 'Printer error', 'Unknown printer state',
+        'Missing telemetry', 'Stale telemetry', 'MQTT failure', 'Camera unavailable', 'Camera interrupted'
+    )) {
+        Send-RemoteKey DPAD_CENTER
+        $screen = Read-Screen
+        Assert-Text $screen "Simulator $([char]0xB7) $scenario"
+        switch ($scenario) {
+            'MQTT failure' { Assert-Text $screen 'Synthetic camera preview' }
+            'Camera unavailable' { Assert-Text $screen 'Simulated camera unavailable' }
+            'Camera interrupted' { Assert-Text $screen 'Simulated camera interrupted' }
+        }
+        Assert-Focus $screen 'Next'
+    }
+    Write-Output 'All simulator scenarios were reachable by D-pad.'
+
+    # A closed emulator loopback port exercises the actual Media3 player without a printer.
+    Invoke-TvAdb shell am force-stop $app
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER DPAD_DOWN DPAD_CENTER
+    Invoke-TvAdb shell input text 127.0.0.1
+    Send-RemoteKey BACK BACK DPAD_DOWN DPAD_CENTER
+    Invoke-TvAdb shell input text TEST-PRINTER
+    Send-RemoteKey BACK BACK DPAD_DOWN DPAD_CENTER
+    Invoke-TvAdb shell input text fixture-code
+    Send-RemoteKey BACK BACK
+    $screen = Read-Screen
+    Assert-Text $screen 'fixture-code' -Absent
+    Assert-Text $screen ([string]::new([char]0x2022, 8))
+    Send-RemoteKey DPAD_DOWN DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Text $screen 'Camera failed'
+    Assert-Text $screen 'Retry camera'
+    Assert-Text $screen 'Disconnect MQTT'
+    $appProcess = (Invoke-TvAdb shell pidof $app).Trim()
+    Send-RemoteKey BACK DPAD_LEFT DPAD_CENTER
+    Assert-Text (Read-Screen) 'Camera failed'
+    Send-RemoteKey BACK DPAD_RIGHT DPAD_CENTER
+    Assert-Text (Read-Screen) 'Retry camera'
+    $playerLog = Invoke-TvAdb logcat -d "--pid=$appProcess" -s ExoPlayerImpl:I '*:S'
+    if (@($playerLog -match 'ExoPlayerImpl: Init ').Count -ne 1 -or $playerLog -match 'ExoPlayerImpl: Release ') {
+        throw 'Navigation recreated or released the Media3 player.'
+    }
+    Send-RemoteKey DPAD_DOWN
+    Assert-Focus (Read-Screen) 'Disconnect all'
+    Send-RemoteKey DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Text $screen 'Retry camera' -Absent
+    Assert-Text $screen 'Retry MQTT' -Absent
+    $playerLog = Invoke-TvAdb logcat -d "--pid=$appProcess" -s ExoPlayerImpl:I '*:S'
+    if (@($playerLog -match 'ExoPlayerImpl: Release ').Count -ne 1) {
+        throw 'Explicit disconnect did not release the Media3 player.'
+    }
+    Write-Output 'Controlled camera failure, player retention across screens and explicit release passed.'
+} finally {
+    Invoke-TvAdb shell rm -f $dumpPath | Out-Null
+}
