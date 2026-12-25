@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
         val entered = try {
             canEnterPip() && enterPictureInPictureMode(
                 PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(4, 3))
+                    .setAspectRatio(Rational(16, 9))
                     .setTitle("BambuTV")
                     .setSubtitle("Printer camera and status")
                     .setAutoEnterEnabled(false)

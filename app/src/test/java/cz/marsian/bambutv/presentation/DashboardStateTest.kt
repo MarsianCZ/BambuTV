@@ -62,22 +62,17 @@ class DashboardStateTest {
         fun status(scenario: SimulatorScenario) =
             scenario.snapshot(reducer, 20_000, 0).dashboard(now).pictureInPictureStatus()
 
-        val printing = status(SimulatorScenario.PRINTING)
-        assertEquals("Printing", printing.printer)
-        assertEquals("42%", printing.progress)
-        assertEquals("Finish ${finishTime(now.plusSeconds(74 * 60L))}", printing.finish)
-        val stale = status(SimulatorScenario.STALE)
-        assertTrue(stale.printer.endsWith(" · stale"))
-        assertEquals("42% · stale", stale.progress)
-        assertEquals("Finish unavailable", stale.finish)
-        assertNull(stale.alert)
-        val missing = MqttSessionState().dashboard(now).pictureInPictureStatus()
-        assertEquals("State unavailable", missing.printer)
-        assertEquals("Progress unavailable", missing.progress)
-        assertEquals("Finish unavailable", missing.finish)
-        val error = status(SimulatorScenario.ERROR)
-        assertEquals("Printer error", error.printer)
-        assertEquals("Intervention required", error.alert)
+        assertEquals(PictureInPictureStatus("Printing", "42%", "1h 14m", false), status(SimulatorScenario.PRINTING))
+        assertEquals(PictureInPictureStatus("Paused", "42%", "1h 14m", false), status(SimulatorScenario.PAUSED))
+        assertEquals(PictureInPictureStatus("Printing (stale)", "42% (stale)", "1h 14m (stale)", false),
+            status(SimulatorScenario.STALE))
+        assertEquals(PictureInPictureStatus("Printing", "Unavailable", "Unavailable", false),
+            status(SimulatorScenario.MISSING))
+        assertEquals(PictureInPictureStatus("Unavailable", "Unavailable", "Unavailable", false),
+            MqttSessionState().dashboard(now).pictureInPictureStatus())
+        assertEquals(PictureInPictureStatus("Printer error", "42%", "Unavailable", true), status(SimulatorScenario.ERROR))
+        assertEquals(PictureInPictureStatus("Paused", "Unavailable", "Unavailable", true),
+            status(SimulatorScenario.HEALTH_CLEARING))
     }
 
     @Test

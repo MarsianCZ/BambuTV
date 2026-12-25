@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -74,7 +73,9 @@ internal fun CameraPreview(
         if (synthetic && owner.simulatorScenario != SimulatorScenario.CAMERA_UNAVAILABLE) {
             SyntheticImage(Modifier.aspectRatio(16f / 9f))
         } else if (owner.sourceMode != TelemetrySourceMode.SIMULATED) {
-            camera.player?.let { player -> key(player, host.generation) { CameraPlayer(camera, Modifier.fillMaxSize()) } }
+            camera.player?.let { player ->
+                key(player, host.generation, compact) { CameraPlayer(camera, Modifier.fillMaxSize(), compact) }
+            }
         }
         if (owner.sourceMode == TelemetrySourceMode.SIMULATED || camera.phase != CameraPhase.PLAYING) {
             val label = cameraStatus(camera, owner)
@@ -103,7 +104,7 @@ internal fun CameraPreview(
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 @Composable
-private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier) {
+private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier, compact: Boolean) {
     val host = LocalCameraHost.current
     val player = requireNotNull(camera.player)
     val surfaceChanged = camera.onSurfaceChanged
@@ -111,16 +112,16 @@ private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            // Composite the floating camera with its translucent window instead of a separate video layer.
-            val view = if (host.floating) {
-                LayoutInflater.from(context).inflate(R.layout.floating_camera_player, null) as PlayerView
+            // Composite compact video and its translucent Compose overlay in the same window.
+            val view = if (compact) {
+                LayoutInflater.from(context).inflate(R.layout.compact_camera_player, null) as PlayerView
             } else PlayerView(context)
             view.apply {
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 isFocusable = false
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                if (host.floating) {
+                if (compact) {
                     textureObserver.view = view
                     player.addListener(textureObserver)
                 }
@@ -143,13 +144,13 @@ private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier) {
             host.surfaces.bind(host.token, view, player) {
                 (holder ?: video)?.let { surfaceChanged?.invoke(it, false) }
             }
-            if (host.floating) textureObserver.update()
+            if (compact) textureObserver.update()
             if (host.surfaces.owns(view) && holder?.surface?.isValid == true) {
                 surfaceChanged?.invoke(holder, true)
             }
         },
         onRelease = { view ->
-            if (host.floating) {
+            if (compact) {
                 player.removeListener(textureObserver)
                 textureObserver.view = null
             }

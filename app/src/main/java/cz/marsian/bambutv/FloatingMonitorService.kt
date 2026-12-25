@@ -198,7 +198,7 @@ class FloatingMonitorService : Service() {
                 val owner by coordinator.state.collectAsState()
                 val camera by coordinator.cameraState.collectAsState()
                 val mqtt by coordinator.mqttState.collectAsState()
-                val host = CameraHost(app.surfaces, this@FloatingMonitorService, floating = true)
+                val host = CameraHost(app.surfaces, this@FloatingMonitorService)
                 CompositionLocalProvider(LocalCameraHost provides host) {
                     MaterialTheme(colorScheme = darkColorScheme()) {
                         PictureInPictureScreen(camera, owner, mqtt.forOwner(owner).dashboard(Instant.now()))
@@ -206,7 +206,7 @@ class FloatingMonitorService : Service() {
                 }
             }
             windows.addView(view, WindowManager.LayoutParams(
-                dp(252), dp(218), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                dp(252), dp(142), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,

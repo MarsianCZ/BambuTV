@@ -5,7 +5,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 
-internal data class CameraHost(val surfaces: CameraSurfaceHost, val token: Any, val generation: Int = 0, val floating: Boolean = false)
+internal data class CameraHost(val surfaces: CameraSurfaceHost, val token: Any, val generation: Int = 0)
 internal val LocalCameraHost = staticCompositionLocalOf<CameraHost> { error("Missing camera host") }
 
 /** Only the visible Activity, or its background replacement, can bind the shared player. */
