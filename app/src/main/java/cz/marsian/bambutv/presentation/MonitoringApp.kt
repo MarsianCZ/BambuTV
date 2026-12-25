@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
@@ -45,6 +46,7 @@ import cz.marsian.bambutv.AppSurface
 import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.AppWarning
 import cz.marsian.bambutv.BambuGreen
+import cz.marsian.bambutv.FloatingMonitorState
 import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.printer.MqttPhase
 import cz.marsian.bambutv.data.session.PrinterSessionCoordinator
@@ -75,6 +77,11 @@ internal fun MonitoringApp(
     inPip: Boolean,
     pipAvailable: Boolean,
     enterPip: () -> Unit,
+    floating: FloatingMonitorState.Status,
+    toggleFloating: () -> Unit,
+    explainFloatingPermission: Boolean,
+    dismissFloatingPermission: () -> Unit,
+    openFloatingSettings: () -> Unit,
     keepAwake: Boolean,
     toggleKeepAwake: () -> Unit,
 ) {
@@ -86,7 +93,13 @@ internal fun MonitoringApp(
     val camera by coordinator.cameraState.collectAsState()
     val visibleMqtt = mqtt.forOwner(owner)
     val dashboard = visibleMqtt.dashboard(Instant.now())
-    val showPip = pipAvailable && (owner.mqttDesired || owner.cameraDesired)
+    val monitoring = owner.mqttDesired || owner.cameraDesired
+    val monitorLabel = when {
+        floating.request != null -> if (floating.running) "Stop floating monitor" else "Cancel floating monitor"
+        monitoring && pipAvailable -> "PiP"
+        monitoring -> "Floating monitor"
+        else -> null
+    }
 
     BackHandler(enabled = !inPip && screen != MonitoringScreen.DASHBOARD) { screen = screen.back() }
 
@@ -107,10 +120,11 @@ internal fun MonitoringApp(
             toggleSimulator = {
                 if (owner.simulationActive) coordinator.stopSimulator() else coordinator.startSimulator()
             },
-            showPip = showPip,
-            enterPip = {
+            monitorLabel = monitorLabel,
+            monitorError = floating.error,
+            toggleMonitor = {
                 dashboardFocus = DashboardControl.PIP
-                enterPip()
+                if (monitorLabel == "PiP") enterPip() else toggleFloating()
             },
             keepAwake = keepAwake,
             toggleKeepAwake = toggleKeepAwake,
@@ -119,6 +133,28 @@ internal fun MonitoringApp(
             showOverlay = !showOverlay
         }
         MonitoringScreen.DIAGNOSTICS -> CameraProofScreen(coordinator, setup) { screen = screen.back() }
+    }
+    if (explainFloatingPermission) {
+        Dialog(onDismissRequest = dismissFloatingPermission) {
+            val settingsFocus = remember { FocusRequester() }
+            Column(
+                Modifier.background(AppSurface, RoundedCornerShape(14.dp)).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Floating monitor", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Allow BambuTV to display over other apps to see the printer while you use Google TV. " +
+                        "In Settings, select BambuTV and grant access. Then return and select Floating monitor again.",
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = openFloatingSettings, modifier = Modifier.focusRequester(settingsFocus)) {
+                        Text("Open Settings")
+                    }
+                    Button(onClick = dismissFloatingPermission) { Text("Cancel") }
+                }
+            }
+            LaunchedEffect(Unit) { settingsFocus.requestFocus() }
+        }
     }
 }
 
@@ -137,8 +173,9 @@ private fun DashboardScreen(
     returnFocus: DashboardControl,
     open: (MonitoringScreen) -> Unit,
     toggleSimulator: () -> Unit,
-    showPip: Boolean,
-    enterPip: () -> Unit,
+    monitorLabel: String?,
+    monitorError: String?,
+    toggleMonitor: () -> Unit,
     keepAwake: Boolean,
     toggleKeepAwake: () -> Unit,
 ) {
@@ -148,7 +185,7 @@ private fun DashboardScreen(
     LaunchedEffect(Unit) {
         when (returnFocus) {
             DashboardControl.DIAGNOSTICS -> diagnosticsFocus
-            DashboardControl.PIP -> if (showPip) pipFocus else cameraFocus
+            DashboardControl.PIP -> if (monitorLabel != null) pipFocus else cameraFocus
             DashboardControl.CAMERA -> cameraFocus
         }.requestFocus()
     }
@@ -236,6 +273,7 @@ private fun DashboardScreen(
                 }
             }
         }
+        monitorError?.let { Text(it, color = AppWarning, style = MaterialTheme.typography.bodySmall) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = { open(MonitoringScreen.CAMERA) }, modifier = Modifier.focusRequester(cameraFocus)) {
                 Text("Full-screen camera")
@@ -249,9 +287,9 @@ private fun DashboardScreen(
             Button(onClick = toggleKeepAwake) {
                 Text(if (keepAwake) "Keep awake: On" else "Keep awake: Off")
             }
-            if (showPip) {
-                Button(onClick = enterPip, modifier = Modifier.focusRequester(pipFocus)) {
-                    Text("PiP")
+            monitorLabel?.let { label ->
+                Button(onClick = toggleMonitor, modifier = Modifier.focusRequester(pipFocus)) {
+                    Text(label)
                 }
             }
         }

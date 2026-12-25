@@ -1,7 +1,9 @@
 package cz.marsian.bambutv.presentation.camera
 
+import android.view.LayoutInflater
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -23,6 +26,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -30,6 +34,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import cz.marsian.bambutv.AppMuted
 import cz.marsian.bambutv.AppText
+import cz.marsian.bambutv.R
 import cz.marsian.bambutv.data.camera.CameraPhase
 import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.printer.SimulatorScenario
@@ -63,12 +68,13 @@ internal fun CameraPreview(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
+    val host = LocalCameraHost.current
     val synthetic = owner.sourceMode == TelemetrySourceMode.SIMULATED && owner.foreground && owner.mqttDesired
     Box(modifier.background(Color(0xFF080B0E)), contentAlignment = Alignment.Center) {
         if (synthetic && owner.simulatorScenario != SimulatorScenario.CAMERA_UNAVAILABLE) {
             SyntheticImage(Modifier.aspectRatio(16f / 9f))
         } else if (owner.sourceMode != TelemetrySourceMode.SIMULATED) {
-            camera.player?.let { player -> key(player) { CameraPlayer(camera, Modifier.fillMaxSize()) } }
+            camera.player?.let { player -> key(player, host.generation) { CameraPlayer(camera, Modifier.fillMaxSize()) } }
         }
         if (owner.sourceMode == TelemetrySourceMode.SIMULATED || camera.phase != CameraPhase.PLAYING) {
             val label = cameraStatus(camera, owner)
@@ -98,34 +104,77 @@ internal fun CameraPreview(
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 @Composable
 private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier) {
+    val host = LocalCameraHost.current
+    val player = requireNotNull(camera.player)
     val surfaceChanged = camera.onSurfaceChanged
-    val callback = remember(surfaceChanged) {
-        object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) { surfaceChanged?.invoke(holder, true) }
-            override fun surfaceDestroyed(holder: SurfaceHolder) { surfaceChanged?.invoke(holder, false) }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-        }
-    }
+    val textureObserver = remember { TextureSurfaceObserver(host.surfaces, surfaceChanged) }
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            PlayerView(context).apply {
+            // Composite the floating camera with its translucent window instead of a separate video layer.
+            val view = if (host.floating) {
+                LayoutInflater.from(context).inflate(R.layout.floating_camera_player, null) as PlayerView
+            } else PlayerView(context)
+            view.apply {
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 isFocusable = false
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                (videoSurfaceView as? SurfaceView)?.holder?.addCallback(callback)
+                if (host.floating) {
+                    textureObserver.view = view
+                    player.addListener(textureObserver)
+                }
+                (videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        if (host.surfaces.owns(view)) surfaceChanged?.invoke(holder, true)
+                    }
+
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        surfaceChanged?.invoke(holder, false)
+                    }
+
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                })
             }
         },
-        update = { it.player = camera.player },
-        onRelease = {
-            (it.videoSurfaceView as? SurfaceView)?.holder?.let { holder ->
-                holder.removeCallback(callback)
-                surfaceChanged?.invoke(holder, false)
+        update = { view ->
+            val video = view.videoSurfaceView
+            val holder = (video as? SurfaceView)?.holder
+            host.surfaces.bind(host.token, view, player) {
+                (holder ?: video)?.let { surfaceChanged?.invoke(it, false) }
             }
-            it.player = null
+            if (host.floating) textureObserver.update()
+            if (host.surfaces.owns(view) && holder?.surface?.isValid == true) {
+                surfaceChanged?.invoke(holder, true)
+            }
+        },
+        onRelease = { view ->
+            if (host.floating) {
+                player.removeListener(textureObserver)
+                textureObserver.view = null
+            }
+            host.surfaces.release(view)
         },
     )
+}
+@UnstableApi
+private class TextureSurfaceObserver(
+    private val host: CameraSurfaceHost,
+    private val surfaceChanged: ((Any, Boolean) -> Unit)?,
+) : Player.Listener {
+    var view: PlayerView? = null
+
+    override fun onSurfaceSizeChanged(width: Int, height: Int) {
+        update(width > 0 && height > 0)
+    }
+
+    // Media3 owns the TextureView listener and reports when the output surface changes size.
+    fun update(hasOutput: Boolean = true) {
+        val target = view ?: return
+        if (!host.owns(target)) return
+        val texture = target.videoSurfaceView as TextureView
+        surfaceChanged?.invoke(texture, hasOutput && texture.isAvailable)
+    }
 }
 
 @Composable

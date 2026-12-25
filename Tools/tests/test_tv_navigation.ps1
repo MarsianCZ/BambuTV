@@ -5,7 +5,8 @@ param(
     [string] $Adb = "$env:LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe",
     [ValidateRange(1, 65535)]
     [int] $UntrustedTlsPort,
-    [switch] $RecoveryOnly
+    [switch] $RecoveryOnly,
+    [switch] $FloatingOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -143,6 +144,92 @@ function Test-SimulatorPip {
     Write-Output 'System PiP entry, simulator continuity, window flag and expansion focus passed.'
 }
 
+function Assert-FloatingWindow([bool] $Expected) {
+    for ($attempt = 0; $attempt -lt 12; $attempt++) {
+        $windows = (Invoke-TvAdb shell dumpsys window windows) -join "`n"
+        $panel = ($windows -split '(?m)^  Window #\d+ ') | Where-Object {
+            ($_ -split "`n", 2)[0] -match 'BambuTV Floating monitor'
+        }
+        if ([bool] $panel -eq $Expected) {
+            if ($Expected -and ($panel -notmatch 'NOT_FOCUSABLE' -or
+                $panel -notmatch 'NOT_TOUCHABLE' -or $panel -match 'KEEP_SCREEN_ON')) {
+                throw 'Floating monitor window has unexpected input or wake flags.'
+            }
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "Expected Floating monitor window visibility to be $Expected."
+}
+
+function Test-FloatingMonitor {
+    # Use AppOps only for the dedicated emulator fixture. Physical TVs use Settings.
+    $originalPip = ((Invoke-TvAdb shell appops get $app PICTURE_IN_PICTURE) -join ' ')
+    $originalOverlay = ((Invoke-TvAdb shell appops get $app SYSTEM_ALERT_WINDOW) -join ' ')
+    $pipMode = if ($originalPip -match '(?:PICTURE_IN_PICTURE|Default mode): (\w+)') { $Matches[1] } else { 'default' }
+    $overlayMode = if ($originalOverlay -match 'SYSTEM_ALERT_WINDOW: (\w+)') { $Matches[1] } else { 'default' }
+    $grantNotifications = $api -ge 33 -and
+        -not (Invoke-TvAdb shell dumpsys package $app | Select-String 'POST_NOTIFICATIONS: granted=true')
+    try {
+        Invoke-TvAdb shell appops set $app PICTURE_IN_PICTURE ignore
+        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW ignore
+        if ($grantNotifications) { Invoke-TvAdb shell pm grant $app android.permission.POST_NOTIFICATIONS }
+        Invoke-TvAdb shell am force-stop --user current $app
+        Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+        Move-To 'Start simulation' DPAD_RIGHT
+        Send-RemoteKey DPAD_CENTER
+        Move-To 'Floating monitor' DPAD_RIGHT
+        Send-RemoteKey DPAD_CENTER
+        Assert-Focus (Read-Screen) 'Open Settings'
+        Send-RemoteKey BACK
+        Assert-FloatingWindow $false
+
+        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW allow
+        Send-RemoteKey DPAD_CENTER
+        Assert-Text (Read-Screen) 'Stop floating monitor'
+        Assert-FloatingWindow $false
+        $before = Read-Progress (Read-Screen)
+        Send-RemoteKey HOME
+        Assert-FloatingWindow $true
+        Send-RemoteKey DPAD_DOWN DPAD_RIGHT
+        Start-Sleep -Seconds 8
+        Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+        Assert-FloatingWindow $false
+        $screen = Read-Screen
+        Assert-Text $screen "SIMULATED $middleDot Printing"
+        if ((Read-Progress $screen) -le $before) { throw 'Simulation did not advance while floating.' }
+
+        Send-RemoteKey HOME
+        Assert-FloatingWindow $true
+        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW ignore
+        Assert-FloatingWindow $false
+        Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+        Assert-Text (Read-Screen) 'Floating monitor'
+        Assert-Text (Read-Screen) 'Stop floating monitor' -Absent
+
+        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW allow
+        Move-To 'Floating monitor' DPAD_RIGHT
+        Send-RemoteKey DPAD_CENTER
+        Assert-Text (Read-Screen) 'Stop floating monitor'
+        Send-RemoteKey DPAD_CENTER HOME
+        Assert-FloatingWindow $false
+
+        Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+        Move-To 'Floating monitor' DPAD_RIGHT
+        Send-RemoteKey DPAD_CENTER HOME
+        Assert-FloatingWindow $true
+        Invoke-TvAdb shell am force-stop --user current $app
+        Assert-FloatingWindow $false
+        Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+        Assert-Text (Read-Screen) 'Stop floating monitor' -Absent
+        Write-Output 'Floating monitor permission guidance, D-pad controls, background continuity, revocation and cleanup passed.'
+    } finally {
+        Invoke-TvAdb shell am force-stop --user current $app
+        Invoke-TvAdb shell appops set $app PICTURE_IN_PICTURE $pipMode
+        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW $overlayMode
+        if ($grantNotifications) { Invoke-TvAdb shell pm revoke $app android.permission.POST_NOTIFICATIONS }
+    }
+}
 function Restart-ToSetup {
     Invoke-TvAdb shell am force-stop --user current $app
     Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
@@ -405,11 +492,16 @@ try {
     if (Invoke-TvAdb shell dumpsys package $app | Select-String '\bandroid\.permission\.WAKE_LOCK\b') {
         throw 'BambuTV requested the wake-lock permission.'
     }
+    if ($FloatingOnly) {
+        Test-FloatingMonitor
+        return
+    }
     Restart-ToSetup
     Assert-Text (Read-Screen) 'IP address or hostname'
     if (-not $RecoveryOnly) {
         Test-KeepAwake
         Test-SimulatorPip
+        Test-FloatingMonitor
         Test-SimulatorNavigation
     }
 

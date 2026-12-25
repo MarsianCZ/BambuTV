@@ -1,6 +1,21 @@
 # Printer session lifecycle and architecture
 
-**Status:** Visible Activity session ownership, secure persistent setup and independent reconnection are implemented. The verification below records the automated and emulator results.
+**Status:** A process-owned printer session serves the visible Activity, native PiP and the opt-in Floating monitor. Secure persistent setup and independent reconnection use the same local printer adapters in each view.
+
+## Floating monitor
+
+- A started Activity holds the session, including while visible in native PiP. Floating monitor acquires a second hold after an explicit start from the resumed Activity and successful foreground promotion. When the last hold ends, both channels suspend, pending retries are cancelled, and the player is released.
+- The service owns the window while BambuTV is backgrounded. The overlay uses a Media3 TextureView to composite camera frames with the translucent panel. The Activity keeps its existing SurfaceView. The Activity takes camera surface ownership when it becomes visible. A retired view can only detach its own binding, and surface callbacks cannot attach an inactive view.
+- The service uses a display-associated window context, caps window opacity at the smaller of 0.8 and the Android obscuring threshold, and leaves focus and input with the foreground app. It uses the Android 14+ `specialUse` foreground service type. Its notification offers **Open BambuTV** and **Stop monitor**. Notification visibility depends on the system and user permission. The dashboard stop button works independently.
+- Settings grants overlay access and the user selects **Floating monitor** again to start. Permission is checked before starting or showing a window and once per second while enabled. Revocation, Android start rejection and window creation failures clear the opt-in. The opt-in exists only for the current process. The service is non-sticky and has no boot receiver.
+
+### Floating monitor verification (2026-12-25)
+
+- The debug build and all 80 Gradle unit tests passed. The full API 34 ARM64 TV navigation regression passed, including native PiP, loopback retry cleanup and saved setup. The dedicated Floating monitor D-pad regression also passed. It covered the permission explanation, Home and return, simulator progress, expected window flags, permission revocation, explicit stop and force-stop.
+- On TCL 55C8L AU08, Android TV Settings granted access using the remote flow. The integrated panel displayed decoded camera imagery and current job state from the configured LAN printer over Google TV Home and the TCL Media Center UI. The launcher retained D-pad focus and Android reported no BambuTV window holding the display awake on Home. Returning to the dashboard and going to the full-screen camera also displayed decoded imagery. The printer reported a completed job during this check. D-pad Stop removed the foreground service, and returning to Home did not show the panel.
+- On the TCL, the launcher screensaver shortcut entered Ambient Mode with Floating monitor enabled. Android reported the dream as focused and holding the screen, with `mWakefulness=Dreaming` and `mStayOn=false`. Back returned to the launcher with the monitor still enabled. The automatic inactivity timer and Energy Saver standby remain unverified.
+- After a report of intermittent blank overlay video, the TextureView build was installed on the TCL. Captures several seconds apart confirmed advancing camera frames over Home and TCL Media Center, including after returning to the dashboard and backgrounding again. Gradle and the emulator Floating monitor regression passed with the rendering change.
+- Extended printing, live channel interruption, simultaneous foreground video playback, protected playback, live TV and active HDMI remain open for the integrated monitor.
 
 ## Connection recovery
 
@@ -60,7 +75,7 @@ The owner retains one desired state per channel. Manual retry invalidates pendin
 
 ## Persistent printer configuration
 
-The Activity-scoped ViewModel starts one asynchronous load. A valid saved printer enables both channels through the coordinator. The coordinator opens network and decoder resources only in the foreground. An explicit disconnect survives foreground transitions in the same process, and a fresh process can reconnect automatically. Starting simulation stops live sessions, preserves the saved printer and prevents startup auto-connection if loading is still in progress. Stopping simulation leaves live connection intent off.
+The process-owned session starts one asynchronous load. A valid saved printer enables both channels through the coordinator. The coordinator opens network and decoder resources while the Activity or the Floating monitor service holds the session. An explicit disconnect survives foreground transitions in the same process, and a fresh process can reconnect automatically. Starting simulation stops live sessions, preserves the saved printer and prevents startup auto-connection if loading is still in progress. Stopping simulation leaves live connection intent off.
 
 Setup validates the entire record before saving it. The DataStore edit writes the address, serial and encrypted credential in one transaction. A successful save updates the coordinator. A failed save keeps the previous configuration and connection intent. Changing any configuration field stops the previous channels and advances the configuration revision. The MQTT worker clears its previous snapshot when it starts the new revision. Presentation filters any older revision still queued for delivery. Existing MQTT and Media3 callback generation checks continue to reject callbacks from retired attempts.
 

@@ -1,7 +1,11 @@
 package cz.marsian.bambutv
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.PictureInPictureParams
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -12,14 +16,16 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.darkColorScheme
-import cz.marsian.bambutv.data.session.PrinterSessionViewModel
+import cz.marsian.bambutv.presentation.camera.CameraHost
+import cz.marsian.bambutv.presentation.camera.LocalCameraHost
 import cz.marsian.bambutv.presentation.MonitoringApp
 import cz.marsian.bambutv.presentation.MonitoringWindowPolicy
 
@@ -35,15 +41,10 @@ class MainActivity : ComponentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
         )
 
-    private val sessionViewModel by lazy {
-        ViewModelProvider(this, object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                require(modelClass.isAssignableFrom(PrinterSessionViewModel::class.java))
-                return PrinterSessionViewModel(application) as T
-            }
-        })[PrinterSessionViewModel::class.java]
-    }
+    private val app get() = application as BambuTvApplication
+    private var explainFloatingPermission by mutableStateOf(false)
+    private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var surfaceGeneration by mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,18 +60,26 @@ class MainActivity : ComponentActivity() {
                     onSurface = AppText,
                 ),
             ) {
-                MonitoringApp(
-                    sessionViewModel.coordinator,
-                    sessionViewModel.setup,
-                    inPip = inPip,
-                    pipAvailable = pipAvailable,
-                    enterPip = ::enterMonitoringPip,
-                    keepAwake = keepAwake,
-                    toggleKeepAwake = {
-                        keepAwake = !keepAwake
-                        updateKeepScreenOn()
-                    },
-                )
+                val floating by app.floating.status.collectAsState()
+                CompositionLocalProvider(LocalCameraHost provides CameraHost(app.surfaces, this, surfaceGeneration)) {
+                    MonitoringApp(
+                        app.session.coordinator,
+                        app.session.setup,
+                        inPip = inPip,
+                        pipAvailable = pipAvailable,
+                        enterPip = ::enterMonitoringPip,
+                        floating = floating,
+                        toggleFloating = ::toggleFloatingMonitor,
+                        explainFloatingPermission = explainFloatingPermission,
+                        dismissFloatingPermission = { explainFloatingPermission = false },
+                        openFloatingSettings = ::openFloatingSettings,
+                        keepAwake = keepAwake,
+                        toggleKeepAwake = {
+                            keepAwake = !keepAwake
+                            updateKeepScreenOn()
+                        },
+                    )
+                }
             }
         }
     }
@@ -78,7 +87,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         // A visible PiP activity remains started even when another app has focus.
-        sessionViewModel.coordinator.onForeground()
+        app.activityStarted(this)
+        surfaceGeneration++
     }
 
     override fun onResume() {
@@ -148,8 +158,44 @@ class MainActivity : ComponentActivity() {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
+    private fun toggleFloatingMonitor() {
+        if (!resumed || inPip) return
+        val current = app.floating.status.value
+        current.request?.let { request ->
+            app.floating.finish(request)
+            stopService(Intent(this, FloatingMonitorService::class.java))
+            return
+        }
+        if (canEnterPip()) return
+        if (!Settings.canDrawOverlays(this)) {
+            explainFloatingPermission = true
+            return
+        }
+        val request = app.floating.requestStart()
+        try {
+            checkNotNull(startForegroundService(FloatingMonitorService.startIntent(this, request)))
+        } catch (_: RuntimeException) {
+            app.floating.finish(request, "Android could not start Floating monitor. Try again while BambuTV is open.")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !app.askedForFloatingNotifications &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            app.askedForFloatingNotifications = true
+            requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun openFloatingSettings() {
+        explainFloatingPermission = false
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, "Open Settings and allow BambuTV to display over other apps.", Toast.LENGTH_LONG).show()
+        }
+    }
     override fun onStop() {
-        sessionViewModel.coordinator.onBackground()
+        app.activityStopped(this)
         super.onStop()
     }
 }
