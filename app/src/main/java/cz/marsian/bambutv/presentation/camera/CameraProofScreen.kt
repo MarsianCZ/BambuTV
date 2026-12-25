@@ -2,12 +2,10 @@ package cz.marsian.bambutv.presentation.camera
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
@@ -35,6 +33,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.editableText
+import androidx.compose.ui.semantics.inputText
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,32 +52,55 @@ import cz.marsian.bambutv.AppSurface
 import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.AppWarning
 import cz.marsian.bambutv.BambuGreen
-import cz.marsian.bambutv.data.camera.CameraEndpoint
+import cz.marsian.bambutv.data.session.PrinterSetup
 import cz.marsian.bambutv.data.camera.CameraPhase
 import cz.marsian.bambutv.data.printer.MqttPhase
 import cz.marsian.bambutv.data.printer.MqttSessionState
 import cz.marsian.bambutv.data.printer.SimulatorScenario
 import cz.marsian.bambutv.data.printer.TelemetrySource
-import cz.marsian.bambutv.data.session.PrinterConfiguration
 import cz.marsian.bambutv.data.session.PrinterSessionCoordinator
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
-import cz.marsian.bambutv.presentation.forMode
+import cz.marsian.bambutv.presentation.forOwner
 
 @Composable
-internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, back: () -> Unit) {
+internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: PrinterSetup, back: () -> Unit) {
     val backFocus = remember { FocusRequester() }
     val simulatorFocus = remember { FocusRequester() }
-    val host = remember { TextFieldState() }
-    val serial = remember { TextFieldState() }
-    val accessCode = remember { TextFieldState() }
-    var setupError by remember { mutableStateOf<String?>(null) }
+    val setupState by setup.state.collectAsState()
+    val saved = setupState.saved
+    var editing by remember(saved) { mutableStateOf(false) }
+    var confirmingForget by remember { mutableStateOf(false) }
+    var returnToForget by remember { mutableStateOf(false) }
+    val host = remember(saved, editing) { TextFieldState(saved?.host.orEmpty()) }
+    val serial = remember(saved, editing) { TextFieldState(saved?.serial.orEmpty()) }
+    val accessCode = remember(saved, editing) { TextFieldState() }
+    val forgetFocus = remember { FocusRequester() }
+    val addressFocus = remember { FocusRequester() }
+    var saveRequested by remember { mutableStateOf(false) }
     val owner by coordinator.state.collectAsState()
     val mqtt by coordinator.mqttState.collectAsState()
     val camera by coordinator.cameraState.collectAsState()
-    val visibleMqtt = mqtt.forMode(owner.sourceMode)
+    val visibleMqtt = mqtt.forOwner(owner)
     val simulating = owner.sourceMode == TelemetrySourceMode.SIMULATED && owner.mqttDesired
     var scenario by remember { mutableStateOf(owner.simulatorScenario) }
     LaunchedEffect(Unit) { backFocus.requestFocus() }
+    LaunchedEffect(confirmingForget) {
+        if (!confirmingForget && returnToForget) {
+            forgetFocus.requestFocus()
+            returnToForget = false
+        }
+    }
+    LaunchedEffect(editing) { if (editing) addressFocus.requestFocus() }
+    LaunchedEffect(setupState.busy, saveRequested) {
+        if (saveRequested && !setupState.busy) {
+            saveRequested = false
+            if (setupState.error == null && saved != null) {
+                editing = false
+                backFocus.requestFocus()
+                accessCode.edit { replace(0, length, "") }
+            }
+        }
+    }
 
     Row(
         Modifier.fillMaxSize().background(AppBackground).padding(horizontal = 28.dp, vertical = 18.dp),
@@ -87,47 +112,64 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, back: () 
         ) {
             Button(back, Modifier.focusRequester(backFocus)) { Text("Back to dashboard") }
             Text("Setup & diagnostics", style = MaterialTheme.typography.headlineSmall, color = AppText)
-            if (!owner.hasConfiguration) {
+            if (setupState.busy) {
+                Text("Working with saved printer…", color = AppMuted)
+            }
+            setupState.error?.let { Text(it, color = AppError, style = MaterialTheme.typography.bodySmall) }
+            if (saved != null && !editing) {
+                Text("Printer address  ${saved.host}", color = AppText)
+                Text("Printer serial  ${saved.serial}", color = AppText)
+                val liveDesired = owner.sourceMode == TelemetrySourceMode.LIVE &&
+                    (owner.cameraDesired || owner.mqttDesired)
+                Button(
+                    enabled = !setupState.busy,
+                    onClick = { if (liveDesired) coordinator.stopAll() else setup.connectSaved() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (liveDesired) "Disconnect all" else "Connect saved printer") }
+                Button(
+                    enabled = !setupState.busy,
+                    onClick = { editing = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Edit printer") }
+            }
+            if (editing || (saved == null && !setupState.busy)) {
+                SetupField("Printer address", "IP address or hostname", host, focus = addressFocus)
+                SetupField("Printer serial", "TLS certificate identity", serial)
                 SetupField(
-                    "Printer address", "IP address or hostname", host,
-                )
-                SetupField(
-                    "Printer serial", "TLS certificate identity", serial,
-                )
-                SetupField(
-                    "LAN access code", "Required to connect", accessCode,
+                    "LAN access code",
+                    if (saved == null) "Required to connect" else "Enter a new code or keep the saved code",
+                    accessCode,
                     secret = true,
                 )
+                Button(
+                    enabled = !setupState.busy,
+                    onClick = {
+                        setup.saveAndConnect(host.text.toString(), serial.text.toString(), accessCode.text.toString())
+                        saveRequested = setup.state.value.busy
+                    },
+                    modifier = Modifier.fillMaxWidth().focusProperties {
+                        if (!editing && !setupState.canForget) down = simulatorFocus
+                    },
+                ) { Text(if (setupState.busy) "Saving printer…" else "Save and connect") }
+                if (editing) {
+                    Button(
+                        enabled = !setupState.busy,
+                        onClick = { editing = false },
+                    ) { Text("Cancel edit") }
+                }
             }
-            Button(
-                onClick = {
-                    if (owner.hasConfiguration) {
-                        coordinator.stopAll()
-                    } else {
-                        val config = PrinterConfiguration(
-                            host.text.toString().trim(),
-                            serial.text.toString().trim(),
-                            accessCode.text.toString(),
-                        )
-                        setupError = runCatching {
-                            CameraEndpoint.create(config.host, config.serial, config.accessCode)
-                        }.exceptionOrNull()?.message
-                        if (setupError == null) {
-                            coordinator.connectBoth(config)
-                            accessCode.edit { replace(0, length, "") }
-                        }
-                    }
-                },
-                modifier = Modifier.focusProperties { down = simulatorFocus }.fillMaxWidth(),
-            ) {
-                Text(if (owner.hasConfiguration) "Disconnect all" else "Connect printer")
+            if (setupState.canForget && !editing) {
+                Button(
+                    enabled = !setupState.busy,
+                    onClick = { confirmingForget = true },
+                    modifier = Modifier.fillMaxWidth().focusRequester(forgetFocus)
+                        .focusProperties { down = simulatorFocus },
+                ) { Text("Forget printer") }
             }
-            setupError?.let { Text(it, color = AppError, style = MaterialTheme.typography.bodySmall) }
             Text("Simulator · ${scenario.label}", color = AppWarning, style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(modifier = Modifier.focusRequester(simulatorFocus), onClick = {
+                Button(enabled = !setupState.busy, modifier = Modifier.focusRequester(simulatorFocus), onClick = {
                     accessCode.edit { replace(0, length, "") }
-                    setupError = null
                     if (simulating) coordinator.stopSimulator() else coordinator.startSimulator(scenario)
                 }) { Text(if (simulating) "Stop simulation" else "Start simulation") }
                 Button(onClick = {
@@ -149,10 +191,10 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, back: () 
                     if (owner.hasConfiguration &&
                         (!owner.cameraDesired || camera.phase in setOf(CameraPhase.FAILED, CameraPhase.INTERRUPTED))
                     ) {
-                        Button(onClick = coordinator::retryCamera) { Text("Retry camera") }
+                        Button(enabled = !setupState.busy, onClick = coordinator::retryCamera) { Text("Retry camera") }
                     }
                     if (owner.cameraDesired) {
-                        Button(onClick = coordinator::stopCamera) { Text("Disconnect camera") }
+                        Button(enabled = !setupState.busy, onClick = coordinator::stopCamera) { Text("Disconnect camera") }
                     }
                 }
             }
@@ -180,13 +222,38 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, back: () 
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (owner.hasConfiguration && (!owner.mqttDesired || mqtt.phase == MqttPhase.FAILED)) {
-                    Button(onClick = coordinator::retryMqtt) { Text("Retry MQTT") }
+                if (owner.hasConfiguration && (!owner.mqttDesired || visibleMqtt.phase == MqttPhase.FAILED)) {
+                    Button(enabled = !setupState.busy, onClick = coordinator::retryMqtt) { Text("Retry MQTT") }
                 }
                 if (owner.hasConfiguration && owner.mqttDesired) {
-                    Button(onClick = coordinator::stopMqtt) { Text("Disconnect MQTT") }
+                    Button(enabled = !setupState.busy, onClick = coordinator::stopMqtt) { Text("Disconnect MQTT") }
                 }
             }
+        }
+    }
+    if (confirmingForget) {
+        val cancelFocus = remember { FocusRequester() }
+        val cancel: () -> Unit = {
+            returnToForget = true
+            confirmingForget = false
+        }
+        Dialog(onDismissRequest = cancel) {
+            Column(
+                Modifier.fillMaxWidth().background(AppSurface, RoundedCornerShape(16.dp)).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Forget this printer?", style = MaterialTheme.typography.titleLarge)
+                Text("This removes the saved address, serial and LAN access code.")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = cancel, modifier = Modifier.focusRequester(cancelFocus)) { Text("Cancel") }
+                    Button(onClick = {
+                        confirmingForget = false
+                        backFocus.requestFocus()
+                        setup.forget()
+                    }) { Text("Forget") }
+                }
+            }
+            LaunchedEffect(Unit) { cancelFocus.requestFocus() }
         }
     }
 }
@@ -263,16 +330,17 @@ private fun SetupField(
     placeholder: String,
     state: TextFieldState,
     secret: Boolean = false,
+    focus: FocusRequester = remember { FocusRequester() },
 ) {
     var editing by remember { mutableStateOf(false) }
     val fieldFocus = remember { FocusRequester() }
-    val buttonFocus = remember { FocusRequester() }
+    var returnFocus by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = AppMuted)
         Button(
             onClick = { editing = true },
-            modifier = Modifier.fillMaxWidth().focusRequester(buttonFocus),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
         ) {
             val value = when {
                 state.text.isEmpty() -> placeholder
@@ -284,7 +352,10 @@ private fun SetupField(
     }
 
     if (editing) {
-        val finishEditing = { editing = false }
+        val finishEditing = {
+            returnFocus = true
+            editing = false
+        }
         Dialog(onDismissRequest = finishEditing) {
             Column(
                 Modifier.fillMaxWidth().background(AppSurface, RoundedCornerShape(16.dp)).padding(20.dp),
@@ -301,7 +372,14 @@ private fun SetupField(
                 val done = KeyboardActionHandler { finishEditing() }
                 if (secret) {
                     BasicSecureTextField(
-                        state = state, modifier = modifier, textStyle = textStyle,
+                        state = state,
+                        modifier = modifier.semantics {
+                            // Keep the editable node available without exposing raw input to accessibility.
+                            val masked = AnnotatedString("•".repeat(state.text.length))
+                            editableText = masked
+                            inputText = masked
+                        },
+                        textStyle = textStyle,
                         cursorBrush = SolidColor(BambuGreen), keyboardOptions = options,
                         onKeyboardAction = done, textObfuscationMode = TextObfuscationMode.Hidden,
                     )
@@ -318,6 +396,9 @@ private fun SetupField(
         }
     }
     LaunchedEffect(editing) {
-        if (!editing && state.text.isNotEmpty()) buttonFocus.requestFocus()
+        if (!editing && returnFocus) {
+            focus.requestFocus()
+            returnFocus = false
+        }
     }
 }

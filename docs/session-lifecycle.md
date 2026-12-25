@@ -4,20 +4,37 @@
 
 ## Implementation and verification record
 
-- `PrinterSessionCoordinator` is retained in an Activity-scoped ViewModel across configuration recreation. `MainActivity.onStart/onStop` controls foreground session lifetime. A process recreation creates a fresh owner with no saved printer configuration.
+- `PrinterSessionCoordinator` is retained in an Activity-scoped ViewModel across configuration recreation. `MainActivity.onStart/onStop` controls foreground session lifetime. A process recreation creates a fresh owner and loads the saved printer asynchronously.
 - The coordinator keeps an immutable, in-memory printer configuration, source mode, and desired state for each channel. Changing printer identity stops both old channels before applying the new configuration. Camera retry is disabled in simulator mode so synthetic telemetry cannot be paired with a real camera.
 - `PrinterMqttSession` and `Media3CameraSession` own their transport resources independently. MQTT timestamps use an injectable monotonic clock. Each connection attempt has its own freshness boundary; reconnect-retained values stay stale until a report from that attempt refreshes each field. SUBSCRIBING remains distinct until a successful SUBACK, including reports delivered just before the local SUBACK callback is processed.
 - MQTT owns and cancels one freshness future, one retry future and one simulator future. The bounded retry sequence resets after successful subscription; TLS, identity and authentication failures remain terminal until explicit retry. Generation and client identity checks ignore obsolete callbacks.
 - Media3 player construction, TLS socket setup, playback callbacks, diagnostics and release moved to `Media3CameraSession`. Camera state distinguishes connecting, initial buffering, playing, rebuffering, interruption, failure, stopped and suspended. Compose attaches/detaches a `PlayerView` without owning or releasing the session.
-- Synthetic and live telemetry snapshots do not cross source transitions. Live snapshots are associated with the printer serial and are cleared when the serial changes. A stopped simulator snapshot remains visibly `SIMULATED (stopped)`. The UI evaluates current-layer and total-layer freshness separately.
+- Synthetic and live telemetry snapshots do not cross source transitions. Live snapshots are associated with the printer serial and configuration revision and are cleared when the configuration changes. A stopped simulator snapshot remains visibly `SIMULATED (stopped)`. The UI evaluates current-layer and total-layer freshness separately.
 - Terminal MQTT trust/identity/authentication failures and camera failures survive background suspension and are not automatically retried on foreground return. Transient MQTT retry and healthy desired sessions resume; failed channels expose a manual retry.
 - TLS gate tests use the shared production `MqttTlsPolicy`, synthetic local certificates and an observable local endpoint. They assert client rejection and no MQTT CONNECT packet independently on each of two attempts for untrusted CA, wrong identity and mismatching SAN cases. Positive trusted identity and report-only QoS 0 SUBACK controls pass.
 - `:app:testDebugUnitTest :app:assembleDebug` passed using the Windows ARM64 Gradle wrapper; 38 unit tests passed.
 - The app installed and launched on the attached `sdk_google_atv64_arm64` Android TV emulator (API 34, `arm64-v8a`, 1280×720). D-pad navigation reached and started the simulator. The screen showed visibly synthetic changing values, preserved the `SIMULATED (stopped)` label after stop, and cleared synthetic values when switching to an empty live configuration. Background/foreground resumed the desired simulator and did not restart it after explicit stop. The resumed app had one process and no fatal exception appeared in the inspected logcat.
 - Coordinator unit tests cover MQTT-only and camera-only failures, independent retry, printer identity changes, repeated foreground transitions and final disposal. The emulator stage did not exercise a live network interruption or live camera/MQTT failure isolation because no printer host, serial or access code was entered. The prior user-confirmed joint live run remains recorded in [connectivity findings](connectivity-findings.md); it was not repeated here.
-- Physical-TV tests, final dashboard and persistent secure setup remain out of scope.
+- Physical TV and live printer verification remain open for the persistence milestone.
 
-## Goal
+## Persistent printer configuration
+
+The Activity-scoped ViewModel starts one asynchronous load. A valid saved printer enables both channels through the coordinator. The coordinator opens network and decoder resources only in the foreground. An explicit disconnect survives foreground transitions in the same process, and a fresh process can reconnect automatically. Starting simulation stops live sessions, preserves the saved printer and prevents startup auto-connection if loading is still in progress. Stopping simulation leaves live connection intent off.
+
+Setup validates the entire record before saving it. The DataStore edit writes the address, serial and encrypted credential in one transaction. A successful save updates the coordinator. A failed save keeps the previous configuration and connection intent. Changing any configuration field stops the previous channels and advances the configuration revision. The MQTT worker clears its previous snapshot when it starts the new revision. Presentation filters any older revision still queued for delivery. Existing MQTT and Media3 callback generation checks continue to reject callbacks from retired attempts.
+
+AES-GCM uses a 256-bit Android Keystore key, a fresh provider-generated 96-bit IV and a 128-bit tag. Associated data authenticates the address and serial. DataStore holds only the address, serial and encoded IV and ciphertext with its tag. The file is in the app's no-backup directory, and application backup remains disabled. The masked editor uses in-memory field state and publishes masked text to Android accessibility. A missing key is never generated during decryption, and unreadable credentials cannot trigger a connection. Re-entering the printer details allows recovery when Keystore is available. Forgetting the printer clears the record and stops the current session after confirmation.
+
+### Persistence verification
+
+- The Windows ARM64 Gradle wrapper passed all 52 unit tests and built the debug application and instrumentation APKs. Unit tests cover validation, authenticated encryption, startup with and without saved configuration, explicit disconnect, source changes and obsolete MQTT state.
+- The API 34 ARM64 Android TV emulator passed the instrumentation test with Android Keystore and real Preferences DataStore. The test reopens the store, updates and deletes the record, rejects tampered configuration, and verifies that losing the key leaves the credential unavailable until the user supplies a replacement.
+- The D-pad regression on the same emulator verified first-run setup, masked entry and accessibility output, persistence across force-stop and relaunch, automatic connection attempts on both channels, explicit disconnect across foreground transitions, simulator scenarios, editing, and deletion with confirmation. Closed loopback ports exercised the connection failure path and Media3 player lifecycle.
+- Live streaming and authenticated MQTT on the X2D, including combined interruption and recovery, and playback and remote behavior on the TCL 55C8L remain hardware checks.
+
+## Original lifecycle implementation brief
+
+### Goal
 
 Turn the working Android camera/MQTT proof of concept into a reusable, lifecycle-aware single-printer monitoring foundation. Fix the correctness and verification gaps found during the review. Preserve the existing working RTSPS and MQTT implementations, TV controls, and read-only scope. Final UI, persistent configuration, and physical-TV testing are separate tasks.
 

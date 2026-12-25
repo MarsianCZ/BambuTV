@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import cz.marsian.bambutv.data.session.AndroidMonotonicClock
 import cz.marsian.bambutv.data.session.MonotonicClock
-import cz.marsian.bambutv.data.session.PrinterConfiguration
+import cz.marsian.bambutv.data.configuration.PrinterConfiguration
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 

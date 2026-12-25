@@ -12,7 +12,7 @@ import cz.marsian.bambutv.R
 import cz.marsian.bambutv.data.security.BambuTrustManager
 import cz.marsian.bambutv.data.session.AndroidMonotonicClock
 import cz.marsian.bambutv.data.session.MonotonicClock
-import cz.marsian.bambutv.data.session.PrinterConfiguration
+import cz.marsian.bambutv.data.configuration.PrinterConfiguration
 import cz.marsian.bambutv.data.session.RetryBackoffPolicy
 import java.nio.charset.StandardCharsets
 import java.security.cert.X509Certificate
@@ -44,6 +44,7 @@ internal data class MqttSessionState(
     val retryAttempt: Int = 0,
     val source: TelemetrySource = TelemetrySource.NONE,
     val sourceIdentity: String? = null,
+    val configurationRevision: Long = 0,
     val connectionStartedAtMillis: Long? = null,
     val clockMillis: Long = 0,
 ) {
@@ -76,7 +77,7 @@ internal fun MqttSessionState.selectSource(
 
 internal interface PrinterMqttChannel : AutoCloseable {
     val state: StateFlow<MqttSessionState>
-    fun connect(configuration: PrinterConfiguration)
+    fun connect(configuration: PrinterConfiguration, configurationRevision: Long)
     fun disconnect()
     fun suspendConnection()
     fun startSimulator(scenario: SimulatorScenario)
@@ -106,20 +107,20 @@ internal class PrinterMqttSession(
     private var simulatorTask: ScheduledFuture<*>? = null
     private var freshnessTask: ScheduledFuture<*>? = null
 
-    override fun connect(configuration: PrinterConfiguration) {
-        executor.execute { startLive(configuration) }
+    override fun connect(configuration: PrinterConfiguration, configurationRevision: Long) {
+        executor.execute { startLive(configuration, configurationRevision) }
     }
 
-    private fun startLive(nextConfiguration: PrinterConfiguration) {
+    private fun startLive(nextConfiguration: PrinterConfiguration, configurationRevision: Long) {
         generation++
         val currentGeneration = generation
         cancelScheduledWork()
         stopClient()
-        val sourceState = mutableState.value.selectSource(
-            TelemetrySource.LIVE_PRINTER,
-            identity = nextConfiguration.serial,
-        )
-        this.configuration = nextConfiguration.copy()
+        val previous = mutableState.value
+        val sourceState = if (previous.configurationRevision == configurationRevision) {
+            previous.selectSource(TelemetrySource.LIVE_PRINTER, nextConfiguration.serial)
+        } else MqttSessionState()
+        this.configuration = nextConfiguration
         running = true
         simulated = false
         subscribed = false
@@ -132,10 +133,11 @@ internal class PrinterMqttSession(
             retryAttempt = 0,
             source = TelemetrySource.LIVE_PRINTER,
             sourceIdentity = nextConfiguration.serial,
+            configurationRevision = configurationRevision,
             connectionStartedAtMillis = null,
             clockMillis = now,
         )
-        if (!validConfiguration(nextConfiguration)) {
+        if (runCatching { nextConfiguration.validated() }.isFailure) {
             fail(currentGeneration, "Enter a valid printer address, serial and LAN access code.", terminal = true)
             return
         }
@@ -463,11 +465,6 @@ internal class PrinterMqttSession(
         if (executor.isShutdown) return
         runCatching { executor.execute(block) }
     }
-
-    private fun validConfiguration(value: PrinterConfiguration): Boolean =
-        value.host.trim().let { it.isNotBlank() && it.length <= 253 && it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9.:-]{0,251}[A-Za-z0-9])?")) } &&
-            value.serial.trim().matches(Regex("[A-Za-z0-9][A-Za-z0-9-]{0,62}")) &&
-            value.accessCode.isNotEmpty() && value.accessCode.none { it.code < 0x20 || it.code == 0x7f }
 
     private companion object {
         const val MQTT_PORT = 8883

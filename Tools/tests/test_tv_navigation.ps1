@@ -46,6 +46,23 @@ function Read-Progress($screen) {
     [int] ($progress[0].Value.TrimEnd('%'))
 }
 
+function Restart-ToSetup {
+    Invoke-TvAdb shell am force-stop $app
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+}
+
+function Move-To([string] $Label, [string] $Direction = 'DPAD_DOWN') {
+    for ($step = 0; $step -lt 8; $step++) {
+        $screen = Read-Screen
+        $node = $screen.SelectSingleNode('//node[@focused="true"]')
+        if ($node -and ($node.SelectNodes('.//@text') | Where-Object Value -EQ $Label)) { return }
+        Send-RemoteKey $Direction
+    }
+    Assert-Focus (Read-Screen) $Label
+}
+
 try {
     Invoke-TvAdb shell am force-stop $app
     Invoke-TvAdb shell am start -W -n $activity | Out-Null
@@ -136,11 +153,17 @@ try {
     Invoke-TvAdb shell input text TEST-PRINTER
     Send-RemoteKey BACK BACK DPAD_DOWN DPAD_CENTER
     Invoke-TvAdb shell input text fixture-code
+    $editor = Read-Screen
+    Assert-Text $editor 'fixture-code' -Absent
+    if (-not $editor.SelectSingleNode('//node[@password="true"]')) {
+        throw 'Expected a password field in the LAN access code editor.'
+    }
     Send-RemoteKey BACK BACK
     $screen = Read-Screen
     Assert-Text $screen 'fixture-code' -Absent
     Assert-Text $screen ([string]::new([char]0x2022, 8))
     Send-RemoteKey DPAD_DOWN DPAD_CENTER
+    Start-Sleep -Seconds 2
     $screen = Read-Screen
     Assert-Text $screen 'Camera failed'
     Assert-Text $screen 'Retry camera'
@@ -158,13 +181,77 @@ try {
     Assert-Focus (Read-Screen) 'Disconnect all'
     Send-RemoteKey DPAD_CENTER
     $screen = Read-Screen
-    Assert-Text $screen 'Retry camera' -Absent
-    Assert-Text $screen 'Retry MQTT' -Absent
+    Assert-Text $screen 'Disconnect camera' -Absent
+    Assert-Text $screen 'Disconnect MQTT' -Absent
+    Assert-Text $screen 'Connect saved printer'
     $playerLog = Invoke-TvAdb logcat -d "--pid=$appProcess" -s ExoPlayerImpl:I '*:S'
     if (@($playerLog -match 'ExoPlayerImpl: Release ').Count -ne 1) {
         throw 'Explicit disconnect did not release the Media3 player.'
     }
     Write-Output 'Controlled camera failure, player retention across screens and explicit release passed.'
+
+    # Explicit disconnect lasts until the process exits.
+    Send-RemoteKey HOME
+    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Assert-Text (Read-Screen) 'Connect saved printer'
+    Restart-ToSetup
+    $screen = Read-Screen
+    Assert-Text $screen 'Printer address  127.0.0.1'
+    Assert-Text $screen 'Printer serial  TEST-PRINTER'
+    Assert-Text $screen 'Disconnect all'
+    Assert-Text $screen 'Camera failed'
+    Assert-Text $screen 'Disconnect MQTT'
+    Assert-Text $screen 'fixture-code' -Absent
+    $startupProcess = (Invoke-TvAdb shell pidof $app).Trim()
+    $startupLog = Invoke-TvAdb logcat -d "--pid=$startupProcess" -s ExoPlayerImpl:I '*:S'
+    if (@($startupLog -match 'ExoPlayerImpl: Init ').Count -ne 1) {
+        throw 'Expected one camera session on startup.'
+    }
+
+    # Start and stop simulation, then reconnect using the saved code.
+    Move-To 'Start simulation'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) 'Synthetic camera preview'
+    Assert-Focus (Read-Screen) 'Stop simulation'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) 'Connect saved printer'
+    Move-To 'Connect saved printer' DPAD_UP
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) 'Disconnect all'
+
+    # Change the address through the on-screen editor and save with a newly entered code.
+    Move-To 'Edit printer'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Focus (Read-Screen) '127.0.0.1'
+    Send-RemoteKey DPAD_CENTER MOVE_END DEL
+    Invoke-TvAdb shell input text 2
+    Send-RemoteKey BACK BACK DPAD_DOWN DPAD_DOWN DPAD_CENTER
+    Invoke-TvAdb shell input text edited-fixture
+    Send-RemoteKey BACK BACK
+    Assert-Text (Read-Screen) 'edited-fixture' -Absent
+    Assert-Text (Read-Screen) ([string]::new([char]0x2022, 8))
+    Move-To 'Save and connect'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) 'Printer address  127.0.0.2'
+    Restart-ToSetup
+    Assert-Text (Read-Screen) 'Printer address  127.0.0.2'
+
+    Move-To 'Forget printer'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Focus (Read-Screen) 'Cancel'
+    Send-RemoteKey BACK
+    Assert-Text (Read-Screen) 'Printer address  127.0.0.2'
+    Move-To 'Forget printer'
+    Send-RemoteKey DPAD_CENTER DPAD_RIGHT
+    Assert-Focus (Read-Screen) 'Forget'
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) 'IP address or hostname'
+    Restart-ToSetup
+    $screen = Read-Screen
+    Assert-Text $screen 'IP address or hostname'
+    Assert-Text $screen 'Disconnect all' -Absent
+    Assert-Text $screen 'Connect saved printer' -Absent
+    Write-Output 'Persistent startup, masked editing, simulator isolation, reconnect and confirmed deletion passed.'
 } finally {
     Invoke-TvAdb shell rm -f $dumpPath | Out-Null
 }

@@ -1,8 +1,9 @@
 package cz.marsian.bambutv.data.camera
 
+import cz.marsian.bambutv.data.configuration.PrinterConfiguration
 import java.nio.charset.StandardCharsets
 
-/** Values are entered for one in-memory playback session and are never persisted. */
+/** In-memory connection parameters for playback. */
 internal class CameraEndpoint private constructor(
     val destinationHost: String,
     val deviceIdentity: String,
@@ -17,31 +18,9 @@ internal class CameraEndpoint private constructor(
 
     companion object {
         fun create(host: String, serial: String, accessCode: String): CameraEndpoint {
-            val normalizedHost = host.trim()
-            val normalizedSerial = serial.trim()
-
-            require(isValidHost(normalizedHost)) {
-                "Enter a printer IP address or hostname without a port or URL scheme."
-            }
-            require(normalizedSerial.matches(Regex("[A-Za-z0-9][A-Za-z0-9-]{0,62}"))) {
-                "Enter the printer serial used as its TLS certificate name."
-            }
-            require(accessCode.isNotEmpty() && accessCode.none { it.code < 0x20 || it.code == 0x7f }) {
-                "Enter a LAN access code without control characters."
-            }
-
-            return CameraEndpoint(normalizedHost, normalizedSerial, accessCode)
+            val config = PrinterConfiguration(host, serial, accessCode).validated()
+            return CameraEndpoint(config.host, config.serial, config.accessCode)
         }
-
-        private fun isValidHost(host: String): Boolean {
-            if (host.isEmpty() || host.length > 253) return false
-            return if (host.contains(':')) {
-                host.matches(Regex("[0-9A-Fa-f:]+"))
-            } else {
-                host.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"))
-            }
-        }
-
         private fun encodeUserInfoComponent(value: String): String {
             val hex = "0123456789ABCDEF"
             return buildString {

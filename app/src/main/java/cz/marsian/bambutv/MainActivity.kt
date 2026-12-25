@@ -23,7 +23,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val coordinator = sessionViewModel.coordinator
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -34,7 +33,7 @@ class MainActivity : ComponentActivity() {
                     onSurface = AppText,
                 ),
             ) {
-                MonitoringApp(coordinator)
+                MonitoringApp(sessionViewModel.coordinator, sessionViewModel.setup)
             }
         }
     }

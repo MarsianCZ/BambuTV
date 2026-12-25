@@ -24,13 +24,13 @@ The initial release will focus on monitoring a single printer. Printer controls,
 
 ## Project status
 
-The app opens on the TV dashboard. Open **Full-screen camera** for an aspect-ratio-preserving view with a Select-controlled telemetry overlay. **Setup & diagnostics** provides manual setup, separate MQTT and camera retry and disconnect controls, and camera resolution and first-frame timing. Back returns to the dashboard and restores focus to the control that opened the screen.
+The app opens on the TV dashboard. Open **Full-screen camera** for an aspect-ratio-preserving view with a Select-controlled telemetry overlay. **Setup & diagnostics** provides saved printer setup, separate MQTT and camera retry and disconnect controls, and camera resolution and first-frame timing. Back returns to the dashboard and restores focus to the control that opened the screen.
 
 Select **Start simulation** to use BambuTV without a printer. In diagnostics, **Next** cycles through printing, idle, paused, completed, printer error, unknown state, missing and stale readings, MQTT failure, and unavailable and interrupted camera scenarios. The synthetic preview runs locally. Stopped simulation retains its labeled snapshot and removes the preview.
 
-The three screens share one foreground-owned printer session. The dashboard displays stale fields explicitly and estimates finish time only from fresh printing state and remaining time. Real printer connection settings and the masked LAN access code are held in memory.
+The three screens share one foreground-owned printer session. The dashboard displays stale fields explicitly and estimates finish time only from fresh printing state and remaining time. On first launch, open **Setup & diagnostics**, enter the printer address, certificate serial and LAN access code, then choose **Save and connect**. The app saves one printer locally and reconnects both channels on the next launch. **Disconnect all** keeps the saved printer and stops both channels until you reconnect or relaunch the process. **Edit printer** lets you keep the code for the same address and serial or enter a new one. **Forget printer** removes the saved configuration after confirmation.
 
-All 44 unit tests and the debug APK build passed on Windows ARM64. The API 34 ARM64 Android TV emulator was used at 1280 × 720. See the [design and roadmap](docs/design.md) for the verification record and outstanding device work.
+The LAN access code is encrypted with Android Keystore-backed AES-GCM. DataStore holds the address, serial and encrypted code in app-private storage excluded from backup. Starting simulation disconnects the live printer. After stopping simulation, choose **Connect saved printer** to resume live monitoring. See the [session lifecycle record](docs/session-lifecycle.md) for verification and outstanding device work.
 
 ## Android app build and install
 
@@ -59,7 +59,7 @@ adb pair <tv-ip>:<pairing-port>
 adb connect <tv-ip>:<adb-port>
 ```
 
-With the debug app installed, run the remote-navigation regression on a dedicated emulator. This test restarts the app and uses its simulator and closed loopback ports.
+With the debug app installed, run the remote-navigation regression on a dedicated emulator. Use a dedicated emulator with no saved printer. The test restarts the app, exercises the simulator and closed loopback ports, and saves, edits and removes a synthetic configuration.
 
 ```powershell
 .\Tools\tests\test_tv_navigation.ps1 -Serial emulator-5554

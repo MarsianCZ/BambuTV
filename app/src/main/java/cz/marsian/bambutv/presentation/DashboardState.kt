@@ -3,6 +3,7 @@ package cz.marsian.bambutv.presentation
 import cz.marsian.bambutv.data.printer.MqttSessionState
 import cz.marsian.bambutv.data.printer.PrinterTelemetry
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
+import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
 import java.time.Instant
 import java.util.Locale
 
@@ -18,6 +19,14 @@ internal data class DashboardState(
     val bed: String,
     val ams: String,
 )
+
+internal fun MqttSessionState.forOwner(owner: PrinterSessionOwnerState): MqttSessionState =
+    when {
+        owner.sourceMode == TelemetrySourceMode.NONE -> MqttSessionState()
+        owner.sourceMode == TelemetrySourceMode.LIVE && configurationRevision != owner.configurationRevision ->
+            MqttSessionState()
+        else -> forMode(owner.sourceMode)
+    }
 
 internal fun MqttSessionState.forMode(mode: TelemetrySourceMode): MqttSessionState =
     if (simulated != (mode == TelemetrySourceMode.SIMULATED)) MqttSessionState() else this

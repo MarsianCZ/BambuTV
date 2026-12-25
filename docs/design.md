@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Milestone 2 includes the TV dashboard, full-screen camera and diagnostics on the foreground-owned MQTT and Media3 foundation. Persistent setup and target-hardware validation are open.
+**Status:** Milestone 2 includes the TV dashboard, full-screen camera and diagnostics on the foreground-owned MQTT and Media3 foundation. Secure persistent setup is implemented. Target-hardware validation remains open.
 
 ## 1. Purpose and scope
 
@@ -68,8 +68,8 @@ This wireframe is illustrative; the layout and proportions are not final. Values
 
 ### Setup and navigation
 
-- First launch opens the dashboard with disconnected channels. Open **Setup & diagnostics** to enter a host, certificate serial and masked LAN access code. Select opens an on-screen editor. Connection configuration lives in memory.
-- Use D-pad and Select to start or stop simulation, inspect channel diagnostics, retry or disconnect either channel, or disconnect both channels. Retry actions require an in-memory printer configuration. Persistent setup and discovery remain future work.
+- First launch without a saved printer opens the dashboard with disconnected channels. Open **Setup & diagnostics** to enter an address, certificate serial and masked LAN access code, then select **Save and connect**. The screen displays the saved address and serial and supports editing or confirming **Forget printer**.
+- Use D-pad and Select to start or stop simulation, inspect channel diagnostics, retry or disconnect either channel, or disconnect both channels. Disconnecting or starting simulation retains the saved configuration. After stopping simulation, explicitly connect to the saved printer to return to live monitoring.
 - Back from diagnostics or full-screen camera restores focus to the dashboard control that opened it. The full-screen telemetry overlay uses a focused Show or Hide telemetry button.
 
 ### Future printer controls
@@ -119,7 +119,7 @@ The access code and serial number above are placeholders; a real connection URI 
 
 ### Credentials and security
 
-- Store printer configuration locally; protect the LAN access code using encryption backed by Android Keystore.
+- Store the address and serial with the encrypted LAN access code in one Preferences DataStore transaction. Android Keystore backs the AES-GCM key. Encryption uses a fresh provider-generated IV and authenticates the address and serial. The record lives in app-private no-backup storage, and application backup is disabled. A damaged record or unavailable key leaves the printer disconnected and prompts the user to enter the configuration again or forget it.
 - Keep secrets out of logs, exceptions shown in the UI, test fixtures and source control. Use redacted or synthetic recordings for development.
 - Validate the device's TLS certificate with a suitable trust strategy. If self-signed certificates are used, investigate explicit device trust/pinning with a documented setup flow rather than disabling TLS validation globally.
 - No cloud credentials, remote access through the internet, or transmission of printer data to external services in the MVP. Do not assume LAN access is allowed without confirming the printer's actual settings.
@@ -151,7 +151,7 @@ Milestone 1 dependency versions are pinned in `gradle/libs.versions.toml`. Compo
 
 ```text
 app (TV shell, navigation, dependency wiring)
-  features/dashboard, camera, diagnostics [later: persistent setup, controls]
+  features/dashboard, camera, diagnostics [persistent setup; later: controls]
       ViewModels -> printer-api
                         ^
                         |
@@ -183,7 +183,7 @@ MQTT report -> parse -> merge into printer state -> StateFlow
 Video connection -> video source / player ------------> Camera view
 ```
 
-An Activity-scoped ViewModel retains `PrinterSessionCoordinator` across configuration recreation. Activity start/stop defines the foreground boundary; backgrounding suspends both channels, cancels MQTT retry/freshness/simulator tasks and releases the Media3 player. The coordinator retains channel intent and the validated in-memory configuration, then resumes only channels that remain desired. `PrinterMqttSession` owns the MQTT client, freshness timer, bounded retry and simulator timer on one executor. `Media3CameraSession` owns player creation, secure socket setup, playback callbacks and release on the main looper. Compose observes immutable owner, MQTT and camera state and only attaches a player surface. Camera and MQTT stop/retry independently. Unknown measurements use nullable fields and render as unavailable. Per-field elapsed-time timestamps mark retained live values stale after disconnect and after each reconnect attempt until that field is refreshed. Synthetic snapshots keep simulator provenance after stop and are cleared when the source changes.
+An Activity-scoped ViewModel retains `PrinterSessionCoordinator` across configuration recreation. Activity start/stop defines the foreground boundary; backgrounding suspends both channels, cancels MQTT retry/freshness/simulator tasks and releases the Media3 player. The ViewModel loads and validates the saved configuration asynchronously once at startup and requests both channels when it is available. The coordinator retains channel intent and the validated in-memory configuration, then resumes only channels that remain desired. An explicit disconnect or simulator selection takes precedence during the current process. `PrinterMqttSession` owns the MQTT client, freshness timer, bounded retry and simulator timer on one executor. `Media3CameraSession` owns player creation, secure socket setup, playback callbacks and release on the main looper. Compose observes immutable owner, MQTT and camera state and only attaches a player surface. Camera and MQTT stop/retry independently. Unknown measurements use nullable fields and render as unavailable. Per-field elapsed-time timestamps mark retained live values stale after disconnect and after each reconnect attempt until that field is refreshed. Synthetic snapshots keep simulator provenance after stop and are cleared when the source changes. Saved edits take effect after the storage transaction succeeds. The coordinator stops the old channels and changes the configuration revision so queued updates from the prior configuration are excluded, even when the serial stays the same.
 
 Navigation changes screen and focus state within the Activity. Each camera view attaches a surface to the existing Media3 player and clears its view binding on disposal. The camera session retains the player until explicit disconnect, retry, source change or background suspension. Playback is shown as live after a decoded frame and an active playback callback. Stream end and terminal errors require manual retry, and subsequent callbacks preserve the terminal status. The synthetic camera preview is a local illustration with separate unavailable and interrupted states.
 
@@ -231,7 +231,7 @@ Before building the full application:
 - [x] Verify decoded live camera playback in the Android TV emulator (user-reported success on 2026-12-22).
 - [ ] Verify decoded playback, invalid-certificate and wrong-identity rejection, time to first frame, resolution, stability, and reconnection on an actual X2D and TCL 55C8L. The configured endpoint is not independently identified as the target X2D.
 - [x] Add the minimal printer/job/temperature/AMS telemetry model and deterministic simulator in the subsequent MQTT proof-of-concept work.
-- [ ] Add persistent secure setup.
+- [x] Add persistent secure setup.
 
 ### Milestone 2 — live single-printer monitoring (MVP)
 
@@ -247,7 +247,7 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [x] Verify D-pad simulator access, provenance after stop, source switch clearing, foreground suspend/resume and explicit-stop behavior on the API 34 ARM64 Android TV emulator.
 - [ ] Verify failure isolation and reconnect with a running RTSPS stream and live MQTT telemetry. Unit tests cover independent failures and bounded retry. The dashboard stage used synthetic inputs and closed emulator loopback ports.
 - [x] Implement the dashboard, camera overlay and remote navigation with in-memory diagnostics setup and deterministic scenarios.
-- [ ] Add persistent credential storage.
+- [x] Add persistent credential storage and startup connection. See the [session lifecycle record](session-lifecycle.md).
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
 
 The dashboard-stage Gradle run passed all 44 unit tests and assembled the debug APK. Unit coverage includes freshness and estimated completion, simulator scenarios, first-frame gating, terminal camera callbacks and channel isolation.

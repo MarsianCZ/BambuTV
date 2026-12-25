@@ -2,6 +2,7 @@ package cz.marsian.bambutv.data.session
 
 import cz.marsian.bambutv.data.camera.CameraPhase
 import cz.marsian.bambutv.data.camera.CameraSession
+import cz.marsian.bambutv.data.configuration.PrinterConfiguration
 import cz.marsian.bambutv.data.printer.MqttPhase
 import cz.marsian.bambutv.data.printer.MqttSessionState
 import cz.marsian.bambutv.data.printer.PrinterMqttChannel
@@ -9,14 +10,6 @@ import cz.marsian.bambutv.data.printer.SimulatorScenario
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-
-internal data class PrinterConfiguration(
-    val host: String,
-    val serial: String,
-    val accessCode: String,
-) {
-    override fun toString(): String = "PrinterConfiguration(host=$host, serial=$serial, accessCode=<redacted>)"
-}
 
 internal enum class TelemetrySourceMode { NONE, LIVE, SIMULATED }
 
@@ -27,6 +20,7 @@ internal data class PrinterSessionOwnerState(
     val mqttDesired: Boolean = false,
     val hasConfiguration: Boolean = false,
     val generation: Long = 0,
+    val configurationRevision: Long = 0,
     val simulatorScenario: SimulatorScenario = SimulatorScenario.PRINTING,
 )
 
@@ -45,19 +39,30 @@ internal class PrinterSessionCoordinator(
 
     fun connectBoth(nextConfiguration: PrinterConfiguration) {
         checkOpen()
-        if (configuration != nextConfiguration) stopChannels(clearConfiguration = false)
+        val current = mutableState.value
+        val changed = configuration != nextConfiguration
+        val mqttNeedsConnection = changed || !current.mqttDesired ||
+            (mqtt.state.value.configurationRevision == current.configurationRevision &&
+                mqtt.state.value.phase == MqttPhase.FAILED)
+        val cameraNeedsConnection = changed || !current.cameraDesired || cameraRequiresManualRetry()
+        if (!mqttNeedsConnection && !cameraNeedsConnection) return
+        if (changed) {
+            mqtt.disconnect()
+            camera.disconnect()
+        }
+        val revision = current.configurationRevision + if (changed) 1 else 0
         configuration = nextConfiguration
-        val nextGeneration = mutableState.value.generation + 1
-        mutableState.value = mutableState.value.copy(
+        mutableState.value = current.copy(
             sourceMode = TelemetrySourceMode.LIVE,
             cameraDesired = true,
             mqttDesired = true,
             hasConfiguration = true,
-            generation = nextGeneration,
+            generation = current.generation + 1,
+            configurationRevision = revision,
         )
         if (mutableState.value.foreground) {
-            mqtt.connect(nextConfiguration)
-            camera.connect(nextConfiguration)
+            if (mqttNeedsConnection) mqtt.connect(nextConfiguration, revision)
+            if (cameraNeedsConnection) camera.connect(nextConfiguration)
         }
     }
 
@@ -76,7 +81,7 @@ internal class PrinterSessionCoordinator(
             hasConfiguration = true,
             generation = current.generation + 1,
         )
-        if (current.foreground) mqtt.connect(config)
+        if (current.foreground) mqtt.connect(config, current.configurationRevision)
     }
 
     fun retryCamera() {
@@ -96,22 +101,30 @@ internal class PrinterSessionCoordinator(
     fun stopMqtt() {
         if (closed) return
         val next = mutableState.value.copy(mqttDesired = false, generation = mutableState.value.generation + 1)
-        if (!next.cameraDesired) configuration = null
-        mutableState.value = next.copy(hasConfiguration = configuration != null)
+        mutableState.value = next
         mqtt.disconnect()
     }
 
     fun stopCamera() {
         if (closed) return
         val next = mutableState.value.copy(cameraDesired = false, generation = mutableState.value.generation + 1)
-        if (!next.mqttDesired) configuration = null
-        mutableState.value = next.copy(hasConfiguration = configuration != null)
+        mutableState.value = next
         camera.disconnect()
     }
 
     fun stopAll() {
         if (closed) return
+        stopChannels(clearConfiguration = false)
+    }
+
+    fun forgetConfiguration() {
+        if (closed) return
         stopChannels(clearConfiguration = true)
+        val current = mutableState.value
+        mutableState.value = current.copy(
+            sourceMode = TelemetrySourceMode.NONE,
+            configurationRevision = current.configurationRevision + 1,
+        )
     }
 
     fun startSimulator(scenario: SimulatorScenario = mutableState.value.simulatorScenario) {
@@ -143,19 +156,26 @@ internal class PrinterSessionCoordinator(
         val current = mutableState.value
         mutableState.value = current.copy(foreground = true)
         val config = configuration
+        val mqttState = mqtt.state.value
+        val mqttRequiresManualRetry = mqttState.configurationRevision == current.configurationRevision &&
+            mqttState.phase == MqttPhase.FAILED
         if (current.mqttDesired) {
             if (current.sourceMode == TelemetrySourceMode.SIMULATED) mqtt.startSimulator(current.simulatorScenario)
-            else if (config != null && mqtt.state.value.phase != MqttPhase.FAILED) mqtt.connect(config)
-        } else if (!current.mqttDesired) {
+            else if (config != null && !mqttRequiresManualRetry) {
+                mqtt.connect(config, current.configurationRevision)
+            }
+        } else {
             mqtt.disconnect()
         }
-        val cameraRequiresManualRetry = camera.state.value.phase in setOf(CameraPhase.FAILED, CameraPhase.INTERRUPTED)
-        if (current.cameraDesired && current.sourceMode == TelemetrySourceMode.LIVE && config != null && !cameraRequiresManualRetry) {
+        if (current.cameraDesired && current.sourceMode == TelemetrySourceMode.LIVE && config != null && !cameraRequiresManualRetry()) {
             camera.connect(config)
         } else if (!current.cameraDesired) {
             camera.disconnect()
         }
     }
+
+    private fun cameraRequiresManualRetry(): Boolean =
+        camera.state.value.phase in setOf(CameraPhase.FAILED, CameraPhase.INTERRUPTED)
 
     fun onBackground() {
         if (closed || !mutableState.value.foreground) return

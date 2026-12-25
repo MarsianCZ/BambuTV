@@ -44,6 +44,7 @@ import cz.marsian.bambutv.BambuGreen
 import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.printer.MqttPhase
 import cz.marsian.bambutv.data.session.PrinterSessionCoordinator
+import cz.marsian.bambutv.data.session.PrinterSetup
 import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
 import cz.marsian.bambutv.presentation.camera.CameraPreview
@@ -61,14 +62,14 @@ internal enum class MonitoringScreen {
 }
 
 @Composable
-internal fun MonitoringApp(coordinator: PrinterSessionCoordinator) {
+internal fun MonitoringApp(coordinator: PrinterSessionCoordinator, setup: PrinterSetup) {
     var screen by rememberSaveable { mutableStateOf(MonitoringScreen.DASHBOARD) }
     var dashboardFocus by rememberSaveable { mutableStateOf(MonitoringScreen.CAMERA) }
     var showOverlay by rememberSaveable { mutableStateOf(true) }
     val owner by coordinator.state.collectAsState()
     val mqtt by coordinator.mqttState.collectAsState()
     val camera by coordinator.cameraState.collectAsState()
-    val visibleMqtt = mqtt.forMode(owner.sourceMode)
+    val visibleMqtt = mqtt.forOwner(owner)
     val dashboard = visibleMqtt.dashboard(Instant.now())
 
     BackHandler(enabled = screen != MonitoringScreen.DASHBOARD) { screen = screen.back() }
@@ -87,7 +88,7 @@ internal fun MonitoringApp(coordinator: PrinterSessionCoordinator) {
         MonitoringScreen.CAMERA -> FullCameraScreen(camera, owner, dashboard, showOverlay) {
             showOverlay = !showOverlay
         }
-        MonitoringScreen.DIAGNOSTICS -> CameraProofScreen(coordinator) { screen = screen.back() }
+        MonitoringScreen.DIAGNOSTICS -> CameraProofScreen(coordinator, setup) { screen = screen.back() }
     }
 }
 

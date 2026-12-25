@@ -2,6 +2,8 @@ package cz.marsian.bambutv.data.session
 
 import android.content.Context
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import cz.marsian.bambutv.data.configuration.DataStorePrinterConfigurationRepository
 import cz.marsian.bambutv.data.camera.Media3CameraSession
 import cz.marsian.bambutv.data.printer.PrinterMqttSession
 
@@ -11,6 +13,8 @@ internal class PrinterSessionViewModel(context: Context) : ViewModel() {
         mqtt = PrinterMqttSession(context.applicationContext),
         camera = Media3CameraSession(context.applicationContext),
     )
+
+    val setup = PrinterSetup(DataStorePrinterConfigurationRepository.get(context), coordinator, viewModelScope)
 
     override fun onCleared() {
         coordinator.close()
