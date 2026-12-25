@@ -15,6 +15,7 @@ The initial target hardware is a **Bambu Lab X2D** printer and a **TCL 55C8L** G
 - Show printer and job state, progress, estimated remaining time and completion time, current/total layer count, nozzle and bed temperatures, and AMS/filament information as supported by the printer.
 - Switch between the main dashboard and full-screen camera view with an optional information overlay.
 - Clearly indicate connection failures, stale telemetry and unavailable camera footage; reconnect automatically where practical.
+- Surface fresh printer alerts and intervention-required conditions. Keep individual codes and health freshness in Telemetry details.
 - Use a TV remote for the entire application, including setup.
 
 Monitoring is read-only in the MVP. Printer controls, multi-printer monitoring, print history and advanced analytics are not required to prove the initial concept.
@@ -56,6 +57,7 @@ This wireframe is illustrative; the layout and proportions are not final. Values
 
 - The dashboard should remain useful even if the camera or some telemetry is unavailable.
 - Distinguish idle, preparing, printing, paused, finished, error and unknown states where the protocol provides enough information.
+- Show supported heating, calibration and filament-change phases while the job is active, with the speed preset and magnitude when available.
 - Show nozzle temperatures individually when multiple nozzles are exposed, and the chamber temperature if available and useful.
 - Show active AMS slot, filament color/material and additional slot status only when the data is available. Do not present missing values as zero.
 
@@ -63,6 +65,7 @@ This wireframe is illustrative; the layout and proportions are not final. Values
 
 - Maximize video area while preserving the original camera aspect ratio.
 - Toggle a minimal overlay (printer state, progress and remaining time) using the remote.
+- Show the leading fresh printer alert briefly on entry and when it changes, independent of the optional telemetry overlay.
 - Return to the dashboard with Back without requiring a new printer connection.
 - Show a meaningful error or loading state rather than a permanently frozen frame.
 
@@ -249,7 +252,9 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [x] Implement the dashboard, camera overlay and remote navigation with in-memory diagnostics setup and deterministic scenarios.
 - [x] Add persistent credential storage and startup connection. See the [session lifecycle record](session-lifecycle.md).
 - [x] Extend read-only reports and the simulator with job names, per-extruder and bed actual/target readings, and AMS filament details. Show additional supported readings in paginated diagnostics. See [field evidence and limitations](extended-telemetry.md).
-- [ ] Confirm chamber temperature, AMS humidity units, external spool selection and multi-module tray mapping with independently identified hardware.
+- [x] Add health reporting, speed and detailed stages, chamber temperature, AMS humidity and drying timer, printer Wi-Fi, fan levels and light states using the documented report interpretations. Exercise job and health deltas through scheduled simulator scenarios.
+- [x] Recheck the updated application against the real printer in the emulator (user-reported success on 2026-12-25; individual field and recovery checks remain open).
+- [ ] Confirm active HMS and print errors, operational telemetry and phase mappings, external spool selection and multi-module tray mapping with independently identified hardware.
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
 
 The dashboard-stage Gradle run passed all 44 unit tests and assembled the debug APK. Unit coverage includes freshness and estimated completion, simulator scenarios, first-frame gating, terminal camera callbacks and channel isolation.

@@ -2,6 +2,7 @@ package cz.marsian.bambutv.presentation
 
 import cz.marsian.bambutv.data.printer.MqttPhase
 import cz.marsian.bambutv.data.printer.MqttSessionState
+import cz.marsian.bambutv.data.printer.PrinterHealth
 import cz.marsian.bambutv.data.printer.PrinterTelemetryReducer
 import cz.marsian.bambutv.data.printer.SimulatorScenario
 import cz.marsian.bambutv.data.printer.TelemetrySource
@@ -13,6 +14,46 @@ import org.junit.Test
 import java.time.Instant
 
 class DashboardStateTest {
+    @Test
+    fun healthAlertsRequireFreshReportsAndClearIndependentlyOfJobStatus() {
+        val alert = SimulatorScenario.ERROR.snapshot(reducer, 20_000, 0).dashboard(now)
+        assertEquals("Intervention required · Abnormal heatbed temperature", alert.alert)
+        assertTrue(alert.healthDetails.any { it.contains("HMS_0700_0000_0003_0007") })
+        assertTrue(alert.healthDetails.any { it.contains("0700_8003") })
+        val stale = SimulatorScenario.STALE.snapshot(reducer, 20_000, 0).dashboard(now)
+        assertNull(stale.alert)
+        assertTrue(stale.healthDetails.all { it.endsWith("stale") })
+        val missing = SimulatorScenario.MISSING.snapshot(reducer, 20_000, 0).dashboard(now)
+        assertNull(missing.alert)
+        assertTrue(missing.healthDetails.all { it.endsWith("unavailable") })
+        val cleared = SimulatorScenario.HEALTH_CLEARING.snapshot(reducer, 20_000, 8).dashboard(now)
+        assertNull(cleared.alert)
+        assertTrue(cleared.healthDetails.all { it.endsWith("none reported") })
+
+        val priorConnection = SimulatorScenario.ERROR.snapshot(reducer, 20_000, 0).copy(
+            source = TelemetrySource.LIVE_PRINTER, phase = MqttPhase.LIVE,
+            connectionStartedAtMillis = 20_001, clockMillis = 20_002,
+        )
+        assertNull(priorConnection.dashboard(now).alert)
+        assertTrue(priorConnection.dashboard(now).healthDetails.all { it.endsWith("stale") })
+        val failedWithoutCodes = SimulatorScenario.ERROR.snapshot(reducer, 20_000, 0).let {
+            it.copy(telemetry = it.telemetry.copy(health = PrinterHealth()))
+        }
+        assertEquals("Print failed", failedWithoutCodes.dashboard(now).alert)
+    }
+
+    @Test
+    fun dashboardUsesFreshKnownPhaseWithFallbackAndDisplaysSpeedSeparately() {
+        assertEquals("Heating", SimulatorScenario.JOB_TRANSITION.snapshot(reducer, 20_000, 3).dashboard(now).printer)
+        assertEquals("Calibrating", SimulatorScenario.JOB_TRANSITION.snapshot(reducer, 20_000, 4).dashboard(now).printer)
+        assertEquals("Changing filament", SimulatorScenario.JOB_TRANSITION.snapshot(reducer, 20_000, 5).dashboard(now).printer)
+        val printing = SimulatorScenario.PRINTING.snapshot(reducer, 20_000, 6).dashboard(now)
+        assertEquals("Printing", printing.printer)
+        assertEquals("Sport · 124%", printing.speed)
+        val unknown = SimulatorScenario.UNKNOWN.snapshot(reducer, 20_000, 0).dashboard(now)
+        assertEquals("Unknown state", unknown.printer)
+        assertTrue(unknown.operationalDetails.any { it.endsWith("Unknown stage 987") })
+    }
     private val reducer = PrinterTelemetryReducer()
     private val now = Instant.parse("2026-12-23T12:00:00Z")
 

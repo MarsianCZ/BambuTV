@@ -85,10 +85,14 @@ internal interface PrinterMqttChannel : AutoCloseable {
 
 /** Foreground MQTT owner. It only subscribes to the printer report topic and never publishes. */
 internal class PrinterMqttSession(
-    context: Context,
+    private val trustFactory: () -> javax.net.ssl.TrustManagerFactory,
     private val clock: MonotonicClock = AndroidMonotonicClock,
+    private val simulatorTickMillis: Long = SIMULATOR_TICK_MILLIS,
 ) : PrinterMqttChannel {
-    private val appContext = context.applicationContext
+    constructor(context: Context) : this({
+        BambuTrustManager.createFactory(context.applicationContext, R.raw.bambu_lab_camera_ca)
+    })
+
     private val executor = ScheduledThreadPoolExecutor(1) { runnable ->
         Thread(runnable, "bambutv-mqtt-session").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
@@ -199,12 +203,12 @@ internal class PrinterMqttSession(
             retryBackoff.reset()
             var tick = 0
             mutableState.value = scenario.snapshot(reducer, clock.nowMillis(), tick)
-            if (scenario == SimulatorScenario.PRINTING) {
+            if (scenario.advances) {
                 simulatorTask = executor.scheduleAtFixedRate({
                     if (isCurrent(currentGeneration) && simulated) {
                         mutableState.value = scenario.snapshot(reducer, clock.nowMillis(), ++tick)
                     }
-                }, 2, 2, TimeUnit.SECONDS)
+                }, simulatorTickMillis, simulatorTickMillis, TimeUnit.MILLISECONDS)
             }
         }
     }
@@ -245,7 +249,7 @@ internal class PrinterMqttSession(
         val nextClientReference = AtomicReference<Mqtt3AsyncClient?>()
         val nextClient = try {
             val tls = MqttTlsPolicy.create(
-                BambuTrustManager.createFactory(appContext, R.raw.bambu_lab_camera_ca),
+                trustFactory(),
                 attemptConfiguration.serial,
             )
             MqttClient.builder()

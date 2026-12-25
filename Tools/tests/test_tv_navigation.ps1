@@ -65,6 +65,26 @@ function Move-To([string] $Label, [string] $Direction = 'DPAD_DOWN') {
     Assert-Focus (Read-Screen) $Label
 }
 
+function Assert-TelemetryDetails([string[]] $Expected) {
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Close'
+    Send-RemoteKey DPAD_RIGHT
+    $seen = @()
+    for ($page = 0; $page -lt 12; $page++) {
+        $seen += @($screen.SelectNodes('//node/@text') | ForEach-Object Value)
+        if (@($Expected | Where-Object { $_ -notin $seen }).Count -eq 0) { break }
+        Send-RemoteKey DPAD_CENTER
+        $screen = Read-Screen
+    }
+    foreach ($value in $Expected) {
+        if ($value -notin $seen) { throw "Telemetry details did not show '$value'." }
+    }
+    Send-RemoteKey BACK
+    Assert-Focus (Read-Screen) 'Telemetry details'
+    Send-RemoteKey DPAD_LEFT DPAD_DOWN DPAD_RIGHT
+}
+
 try {
     Invoke-TvAdb shell am force-stop $app
     Invoke-TvAdb shell am start -W -n $activity | Out-Null
@@ -140,15 +160,79 @@ try {
     foreach ($scenario in @(
         'Idle', 'Paused', 'Completed', 'Printer error', 'Unknown printer state',
         'Missing telemetry', 'Stale telemetry', 'MQTT failure', 'Camera unavailable', 'Camera interrupted',
-        'Partial updates', 'Job transition'
+        'Partial updates', 'Job transition', 'Health clearing'
     )) {
         Send-RemoteKey DPAD_CENTER
         $screen = Read-Screen
         Assert-Text $screen "Simulator $([char]0xB7) $scenario"
         switch ($scenario) {
+            'Printer error' {
+                $alert = "Intervention required $middleDot Abnormal heatbed temperature"
+                Send-RemoteKey BACK
+                Assert-Text (Read-Screen) $alert
+                Send-RemoteKey DPAD_LEFT DPAD_CENTER DPAD_CENTER
+                $camera = Read-Screen
+                Assert-Focus $camera 'Show telemetry'
+                Assert-Text $camera $alert
+                Assert-Text $camera 'Synthetic camera preview'
+                Start-Sleep -Seconds 7
+                Assert-Text (Read-Screen) $alert -Absent
+                Send-RemoteKey BACK DPAD_RIGHT DPAD_CENTER
+                Move-To 'Stop simulation'
+                Send-RemoteKey DPAD_RIGHT
+                Assert-TelemetryDetails @(
+                    "Fatal $middleDot Intervention required $middleDot HMS_0300_0100_0001_0001 $middleDot Abnormal heatbed temperature",
+                    "Warning $middleDot HMS_0700_0000_0003_0007",
+                    'HMS_0700_0000_0009_0007'
+                )
+                $screen = Read-Screen
+            }
+            'Stale telemetry' {
+                Assert-TelemetryDetails @(
+                    "Fatal $middleDot Intervention required $middleDot HMS_0300_0100_0001_0001 $middleDot Abnormal heatbed temperature $middleDot stale"
+                )
+                $screen = Read-Screen
+            }
             'MQTT failure' { Assert-Text $screen 'Synthetic camera preview' }
             'Camera unavailable' { Assert-Text $screen 'Simulated camera unavailable' }
             'Camera interrupted' { Assert-Text $screen 'Simulated camera interrupted' }
+            'Partial updates' {
+                Send-RemoteKey BACK
+                Start-Sleep -Seconds 10
+                $partial = Read-Screen
+                Assert-Text $partial "42% $middleDot stale"
+                Assert-Text $partial "40 $($degree)C $middleDot stale / 0 $($degree)C $middleDot stale"
+                if (-not ($partial.SelectNodes('//node/@text') | Where-Object Value -Match "^(218|219|220) $($degree)C / 220 $($degree)C$")) {
+                    throw 'Expected a fresh extruder delta with other job and hardware fields stale.'
+                }
+                Send-RemoteKey DPAD_CENTER
+                Move-To 'Stop simulation'
+                Send-RemoteKey DPAD_RIGHT
+                $screen = Read-Screen
+            }
+            'Job transition' {
+                Send-RemoteKey BACK
+                Start-Sleep -Seconds 8
+                $job = Read-Screen
+                Assert-Text $job 'Calibration bracket'
+                Assert-Text $job '3%'
+                Assert-Text $job 'Modular storage organizer with reinforced corners and interchangeable drawer dividers' -Absent
+                Send-RemoteKey DPAD_CENTER
+                Move-To 'Stop simulation'
+                Send-RemoteKey DPAD_RIGHT
+                $screen = Read-Screen
+            }
+            'Health clearing' {
+                Send-RemoteKey BACK
+                Assert-Text (Read-Screen) $alert
+                Start-Sleep -Seconds 16
+                Assert-Text (Read-Screen) $alert -Absent
+                Send-RemoteKey DPAD_CENTER
+                Move-To 'Stop simulation'
+                Send-RemoteKey DPAD_RIGHT
+                Assert-TelemetryDetails @("HMS $middleDot none reported", "Print errors $middleDot none reported")
+                $screen = Read-Screen
+            }
         }
         Assert-Focus $screen 'Next'
     }
@@ -167,6 +251,9 @@ try {
     Assert-Text $screen "AMS 0 $middleDot Tray 2 $middleDot Not detected"
     Send-RemoteKey BACK
     Assert-Focus (Read-Screen) 'Telemetry details'
+    Send-RemoteKey DPAD_LEFT DPAD_DOWN DPAD_RIGHT
+    Assert-TelemetryDetails @('Printer Wi-Fi  -63 dBm', 'Chamber light  On',
+        "AMS 0 $middleDot Humidity  34% RH", "AMS 0 $middleDot Drying  1h 16m remaining")
     Write-Output 'All simulator scenarios were reachable by D-pad.'
 
     # A closed emulator loopback port exercises the actual Media3 player without a printer.

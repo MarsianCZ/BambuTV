@@ -323,6 +323,10 @@ private fun TelemetryDetails(state: DashboardState, simulated: Boolean, close: (
         }
         for (slot in state.external) add("External slot ${slot.id}" to slot)
         state.unassignedNozzle?.let { add("${it.label}  ${it.values}" to null) }
+        for (detail in state.healthDetails + state.operationalDetails) add(detail to null)
+        for (module in state.ams) {
+            for (detail in module.environment) add("AMS ${module.id} · $detail" to null)
+        }
     }.chunked(5)
     var page by remember { mutableStateOf(0) }
     val displayed = page.coerceAtMost(rows.lastIndex)

@@ -8,6 +8,39 @@ internal data class PrintJobTelemetry(
     val totalLayers: Int? = null,
     val name: String? = null,
     internal val identifiers: Map<String, String> = emptyMap(),
+    val stage: PrintStage? = null,
+    val speedPreset: PrintSpeedPreset? = null,
+    val speedPercent: Int? = null,
+)
+
+internal enum class PrintPhase { HEATING, CALIBRATION, FILAMENT_CHANGE }
+internal data class PrintStage(val code: Int, val phase: PrintPhase?)
+internal enum class PrintSpeedPreset { SILENT, STANDARD, SPORT, LUDICROUS, UNKNOWN }
+
+internal enum class HealthSeverity { FATAL, SERIOUS, WARNING, INFO, UNKNOWN }
+
+internal data class PrinterCondition(
+    val code: String,
+    val severity: HealthSeverity = HealthSeverity.UNKNOWN,
+    val description: String? = null,
+    val requiresIntervention: Boolean = false,
+)
+
+internal data class PrinterHealth(
+    val hms: List<PrinterCondition>? = null,
+    // Null means that no usable report for this channel is available.
+    val printErrors: List<PrinterCondition>? = null,
+)
+
+internal enum class Fan { PART_COOLING, HEATBREAK, AUXILIARY, CHAMBER }
+internal enum class Light { CHAMBER, SECOND_CHAMBER, WORK }
+internal enum class LightMode { ON, OFF, FLASHING, UNKNOWN }
+
+internal data class OperationalTelemetry(
+    val wifiDbm: Int? = null,
+    val chamberTemperatureC: Double? = null,
+    val fans: Map<Fan, Int> = emptyMap(),
+    val lights: Map<Light, LightMode> = emptyMap(),
 )
 
 internal data class ExtruderReadings(
@@ -33,6 +66,9 @@ internal data class Filament(
 internal data class AmsModule(
     val temperatureC: Double? = null,
     val trays: Map<Int, Filament> = emptyMap(),
+    val humidityIndex: Int? = null,
+    val relativeHumidityPercent: Int? = null,
+    val remainingDryingMinutes: Int? = null,
 )
 
 internal data class TrayAddress(val moduleId: Int, val trayId: Int)
@@ -55,6 +91,8 @@ internal data class PrinterTelemetry(
     val temperatures: TemperatureReadings = TemperatureReadings(),
     val ams: AmsTelemetry = AmsTelemetry(),
     val observedAtMillis: Map<String, Long> = emptyMap(),
+    val health: PrinterHealth = PrinterHealth(),
+    val operational: OperationalTelemetry = OperationalTelemetry(),
 ) {
     val hasValues: Boolean
         get() = observedAtMillis.isNotEmpty()
@@ -70,6 +108,16 @@ internal data class PrinterTelemetry(
         const val LAYER = "layer"
         const val TOTAL_LAYERS = "totalLayers"
         const val JOB_NAME = "jobName"
+        const val JOB_IDENTITY = "jobIdentity"
+        const val STAGE = "stage"
+        const val SPEED_PRESET = "speedPreset"
+        const val SPEED_PERCENT = "speedPercent"
+        const val HMS = "hms"
+        const val PRINT_ERRORS = "printErrors"
+        const val WIFI = "wifi"
+        const val CHAMBER = "chamber"
+        fun fan(fan: Fan) = "fan/${fan.name}"
+        fun light(light: Light) = "light/${light.name}"
         const val NOZZLE = "nozzle"
         const val NOZZLE_TARGET = "nozzleTarget"
         const val BED = "bed"

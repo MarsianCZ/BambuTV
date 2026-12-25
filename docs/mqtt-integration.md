@@ -1,6 +1,7 @@
 # Android MQTT integration
 
-**Updated:** 2026-12-22  
+**Updated:** 2026-12-25
+
 **Status:** Implemented with HiveMQ MQTT Client 1.4.2. Unit tests, controlled TLS/MQTT endpoint checks, debug build, and emulator installation/launch pass. The user confirmed simultaneous live MQTT telemetry and camera playback in the Android TV emulator on 2026-12-22. No physical TV test was made.
 
 ## Client and connection
@@ -21,16 +22,17 @@ The implementation does not set a separate SNI override: HiveMQ uses the entered
 
 ## Telemetry and freshness
 
-`PrinterTelemetryReducer` parses JSON into job, temperature, and filament data without exposing HiveMQ types or raw payloads to Compose. It merges extruders, AMS modules and trays by ID, clears job-scoped values at recognized job boundaries, and tracks actual and target readings and each filament field independently. The `print.3D` layer paths take precedence when present. Explicit null clears recognized values and omitted or malformed readings preserve the last valid data. See the [capture analysis](extended-telemetry.md) for decoding, selector limits, and collection clear rules.
+`PrinterTelemetryReducer` parses JSON into job, temperature, filament, health and operational data without exposing HiveMQ types or raw payloads to Compose. It merges extruders, AMS modules and trays by ID, retains identity-only reports, and clears old job state and metadata at recognized job boundaries. The `print.3D` layer paths take precedence when present. Explicit null clears recognized values and omitted or malformed readings preserve the last valid data. See the [capture analysis](extended-telemetry.md) for decoding, selector limits, and collection clear rules.
 
-The AMS count reports only the length of the observed `print.ams.ams` array. The app does not infer tray identity, filament details, or the meaning of array positions. Job metadata, chamber temperature, a second nozzle, and a complete initial snapshot are not fabricated.
+The AMS model retains reported modules, trays and external slots by explicit identifier. Active selection is limited to the supported single-module layout. Per-module temperature, humidity and drying timer are independently fresh. Per-extruder temperatures use neutral numeric identifiers. The chamber sensor uses the low word of the nested CTC report.
 
 Each mapped field has its own observation time. After reconnect, retained values stay stale until each field is received again on the new attempt. A report that updates only one field does not refresh the others. Switching to another printer serial clears the prior snapshot. Null values render as unavailable; old values are labeled stale.
 
-The proof screen includes a deterministic synthetic telemetry source using the same JSON reducer. Its values remain labeled `SIMULATED` after stop, and source changes clear the old snapshot. Current and total layer values carry independent availability and freshness labels.
+HMS and the primary print error are separate report channels. A valid empty HMS array or zero print error clears its channel. Missing data, stale data and confirmed empty reports have separate presentations. The dashboard and camera use only fresh conditions for alerts. The synthetic source uses the same JSON reducer and schedules updates for printing, partial reports, job transitions and alert clearing. Simulator values remain labeled after stop, and source changes clear the old snapshot.
 
 ## Verification record
 
+- The extended telemetry update passed 66 Gradle unit tests and assembled the debug APK. The 720p TV emulator exercised alert visibility, health clearing and freshness, operational diagnostics, and simulator job transitions. See the [extended telemetry verification record](extended-telemetry.md#verification).
 - `:app:testDebugUnitTest :app:assembleDebug` passed on the Windows ARM64 development host after the lifecycle changes. The suite contains 38 tests covering camera endpoint and playback states, shared certificate identity rules, source provenance, parsing and partial telemetry merges, per-field freshness, coordinator lifecycle/retry, and controlled HiveMQ TLS/CONNECT/SUBACK behavior.
 - The controlled endpoint tests use synthetic certificates and local loopback sockets only. They are not printer credentials or captured printer data.
 - The debug APK installed and launched on the Android TV API 34 ARM64 emulator (`sdk_google_atv64_arm64`) at 1280×720. D-pad navigation started and stopped simulation. Synthetic values stayed labeled after stop; changing to an empty live configuration cleared them. Background/foreground resumed only the still desired simulator, while an explicit stop did not restart on resume. The inspected logcat had no fatal exception. Live-network interruption and channel-isolation checks were not run in this stage.
@@ -40,7 +42,7 @@ The proof screen includes a deterministic synthetic telemetry source using the s
 
 - Revalidate combined live MQTT and camera playback plus channel failure isolation and reconnect on the emulator when the printer endpoint is available. The previously confirmed combined session is documented above, but was not re-run in this stage.
 - Initial snapshot completeness and exact incremental/null/array semantics remain unverified against the printer.
-- Persistent credential storage, final dashboard design, physical-TV validation, long-duration testing, and printer controls remain out of scope for this implementation.
+- Physical-TV validation and long-duration testing remain open. The app already includes secure persistent setup and the camera-first dashboard. Active fault semantics and new operational mappings still need target-printer corroboration.
 
 ## Library references
 

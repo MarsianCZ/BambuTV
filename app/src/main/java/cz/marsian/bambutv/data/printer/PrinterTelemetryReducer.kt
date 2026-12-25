@@ -41,14 +41,21 @@ internal class PrinterTelemetryReducer(private val json: Json = Json) {
             val device = print.obj("device")
             val temperatures = temperatures(print, device)
             val ams = ams(print)
-            return TelemetryReduction(PrinterTelemetry(job, temperatures, ams, timestamps.toMap()), updated.toSet())
+            val health = PrinterHealth(
+                hms = read(PrinterTelemetry.HMS, print["hms"], current.health.hms, ::hmsConditions),
+                printErrors = read(PrinterTelemetry.PRINT_ERRORS, print["print_error"],
+                    current.health.printErrors, ::printConditions),
+            )
+            val operational = operational(print, device)
+            return TelemetryReduction(PrinterTelemetry(job, temperatures, ams, timestamps.toMap(), health, operational),
+                updated.toSet())
         }
 
         private fun job(print: JsonObject): PrintJobTelemetry {
             val previous = current.job
-            val state = read(STATE, print["gcode_state"], previous.state, ::nonBlankText)
             val oldState = previous.state?.uppercase(Locale.ROOT)
-            val newState = state?.uppercase(Locale.ROOT)
+            val stateValue = print["gcode_state"]
+            val newState = nonBlankText(stateValue)?.uppercase(Locale.ROOT)
             val nameValue = print["subtask_name"]
             val name = nonBlankText(nameValue)
             val reportedIds = listOf("subtask_id", "task_id", "job_id", "lan_task_id")
@@ -57,21 +64,44 @@ internal class PrinterTelemetryReducer(private val json: Json = Json) {
             val oldJobEnded = oldState in setOf("IDLE", "FINISH", "FAILED", "ERROR")
             val starting = (newState in setOf("RUNNING", "PREPARE", "PAUSE", "PAUSED") && oldJobEnded) ||
                 (newState == "PREPARE" && oldState in setOf("RUNNING", "PAUSE", "PAUSED"))
-            val newJob = starting || newState == "IDLE" ||
-                (name != null && previous.name != null && name != previous.name) ||
-                reportedIds.any { (key, value) -> previous.identifiers[key]?.let { it != value } == true }
+            val nameChanged = name != null && previous.name != name &&
+                (previous.name != null || (oldJobEnded && stateValue == null))
+            val idChanged = reportedIds.any { (key, value) -> previous.identifiers[key]?.let { it != value } == true }
+            val firstIdAfterEnd = oldJobEnded && stateValue == null && previous.identifiers.isEmpty() &&
+                reportedIds.isNotEmpty()
+            // A progress-only delta after completion can be the first report of the next job.
+            // Drop the prior association while waiting for the job state and metadata.
+            val progress = integer(print["mc_percent"], 0..100)
+            val remaining = nonnegative(print["mc_remaining_time"])
+            val pending = oldState in setOf("IDLE", "FINISH") && stateValue == null &&
+                ((progress != null && progress < 100 && progress != previous.progressPercent) ||
+                    (remaining != null && remaining > 0 && remaining != previous.remainingMinutes))
+            val newJob = starting || newState == "IDLE" || nameChanged || idChanged || firstIdAfterEnd || pending
             val base = if (newJob) {
-                listOf(JOB_NAME, PROGRESS, REMAINING, LAYER, TOTAL_LAYERS).forEach {
+                listOf(STATE, JOB_NAME, PrinterTelemetry.JOB_IDENTITY, PROGRESS, REMAINING, LAYER, TOTAL_LAYERS,
+                    PrinterTelemetry.STAGE).forEach {
                     if (timestamps.remove(it) != null) updated += it
                 }
                 PrintJobTelemetry()
             } else previous
-            if (newState == "IDLE") return PrintJobTelemetry(state = state)
-
+            val state = read(STATE, stateValue, base.state, ::nonBlankText)
             val layers = print.obj("3D")
             val identifiers = base.identifiers.filterKeys { key ->
                 print[key] != JsonNull && text(print[key])?.let { it.isBlank() || it.all { c -> c == '0' } } != true
             } + reportedIds
+            if (reportedIds.isNotEmpty()) mark(PrinterTelemetry.JOB_IDENTITY)
+            else if (identifiers != base.identifiers) {
+                timestamps.remove(PrinterTelemetry.JOB_IDENTITY)
+                updated += PrinterTelemetry.JOB_IDENTITY
+            }
+            val speedPreset = read(PrinterTelemetry.SPEED_PRESET, print["spd_lvl"], previous.speedPreset) {
+                integer(it, 1..255)?.let { level -> PrintSpeedPreset.entries.getOrNull(level - 1) ?: PrintSpeedPreset.UNKNOWN }
+            }
+            val speedPercent = read(PrinterTelemetry.SPEED_PERCENT, print["spd_mag"], previous.speedPercent) {
+                integer(it, 1..200)
+            }
+            if (newState == "IDLE") return PrintJobTelemetry(state = state, identifiers = identifiers,
+                speedPreset = speedPreset, speedPercent = speedPercent)
             return PrintJobTelemetry(
                 state = state,
                 progressPercent = read(PROGRESS, print["mc_percent"], base.progressPercent) { integer(it, 0..100) },
@@ -80,6 +110,44 @@ internal class PrinterTelemetryReducer(private val json: Json = Json) {
                 totalLayers = read(TOTAL_LAYERS, layers?.get("total_layer_num") ?: print["total_layer_num"], base.totalLayers, ::nonnegative),
                 name = read(JOB_NAME, blankAsNull(nameValue), base.name, ::nonBlankText),
                 identifiers = identifiers,
+                stage = read(PrinterTelemetry.STAGE, print["stg_cur"], base.stage, ::printStage),
+                speedPreset = speedPreset,
+                speedPercent = speedPercent,
+            )
+        }
+
+        private fun operational(print: JsonObject, device: JsonObject?): OperationalTelemetry {
+            val previous = current.operational
+            val fans = FAN_FIELDS.mapNotNull { (fan, field) ->
+                read(PrinterTelemetry.fan(fan), print[field], previous.fans[fan]) { integer(it, 0..15) }
+                    ?.let { fan to it }
+            }.toMap()
+            val lightReport = print["lights_report"]
+            val lightModes = (lightReport as? JsonArray).orEmpty().mapNotNull { item ->
+                val entry = item as? JsonObject ?: return@mapNotNull null
+                val node = text(entry["node"]) ?: return@mapNotNull null
+                entry["mode"]?.let { node to it }
+            }.toMap()
+            val lights = LIGHT_NODES.mapNotNull { (light, node) ->
+                val value = if (lightReport == JsonNull) JsonNull else lightModes[node]
+                read(PrinterTelemetry.light(light), value, previous.lights[light]) {
+                    when (nonBlankText(it)) {
+                        null -> null
+                        "on" -> LightMode.ON
+                        "off" -> LightMode.OFF
+                        "flashing" -> LightMode.FLASHING
+                        else -> LightMode.UNKNOWN
+                    }
+                }?.let { light to it }
+            }.toMap()
+            return OperationalTelemetry(
+                wifiDbm = read(PrinterTelemetry.WIFI, print["wifi_signal"], previous.wifiDbm) {
+                    text(it)?.let { signal -> WIFI_SIGNAL.matchEntire(signal)?.groupValues?.get(1)?.toIntOrNull() }
+                },
+                chamberTemperatureC = read(PrinterTelemetry.CHAMBER, device?.obj("ctc")?.obj("info")?.get("temp"),
+                    previous.chamberTemperatureC) { packedTemperature(it, 0)?.takeIf { c -> c <= 100 } },
+                fans = fans,
+                lights = lights,
             )
         }
 
@@ -156,6 +224,13 @@ internal class PrinterTelemetryReducer(private val json: Json = Json) {
                 modules[id] = AmsModule(
                     temperatureC = read("$key/temperature", entry["temp"], old.temperatureC) { number(it, 0.0..100.0) },
                     trays = trays.toMap(),
+                    humidityIndex = read("$key/humidityIndex", entry["humidity"], old.humidityIndex) {
+                        integer(it, 1..5)
+                    },
+                    relativeHumidityPercent = read("$key/humidity", entry["humidity_raw"], old.relativeHumidityPercent) {
+                        integer(it, 1..100)
+                    },
+                    remainingDryingMinutes = read("$key/drying", entry["dry_time"], old.remainingDryingMinutes, ::nonnegative),
                 )
             }
             val bits = text(report?.get("tray_exist_bits"))?.toUIntOrNull(16)
@@ -229,6 +304,60 @@ internal class PrinterTelemetryReducer(private val json: Json = Json) {
             return value
         }
     }
+}
+
+private val WIFI_SIGNAL = Regex("""([+-]?\d{1,3})\s*dBm""", RegexOption.IGNORE_CASE)
+private val FAN_FIELDS = mapOf(
+    Fan.PART_COOLING to "cooling_fan_speed", Fan.HEATBREAK to "heatbreak_fan_speed",
+    Fan.AUXILIARY to "big_fan1_speed", Fan.CHAMBER to "big_fan2_speed",
+)
+private val LIGHT_NODES = mapOf(
+    Light.CHAMBER to "chamber_light", Light.SECOND_CHAMBER to "chamber_light2", Light.WORK to "work_light",
+)
+
+private fun printStage(element: JsonElement?): PrintStage? = integer(element, -1..Int.MAX_VALUE)?.let { code ->
+    PrintStage(code, when (code) {
+        2, 7, 49 -> PrintPhase.HEATING
+        1, 3, 8, 19 -> PrintPhase.CALIBRATION
+        4, 22, 24 -> PrintPhase.FILAMENT_CHANGE
+        else -> null
+    })
+}
+
+private fun unsignedCode(element: JsonElement?) = (element as? JsonPrimitive)?.content?.toUIntOrNull()
+private fun UInt.hexCode() = toString(16).uppercase(Locale.ROOT).padStart(8, '0')
+
+private fun hmsConditions(element: JsonElement?): List<PrinterCondition>? {
+    val array = element as? JsonArray ?: return null
+    return array.map { item ->
+        val entry = item as? JsonObject ?: return null
+        val attr = unsignedCode(entry["attr"])?.takeUnless { it == 0u } ?: return null
+        val code = unsignedCode(entry["code"])?.takeUnless { it == 0u } ?: return null
+        val id = (attr.hexCode() + code.hexCode()).chunked(4).joinToString("_")
+        val severity = when (code shr 16) {
+            1u -> HealthSeverity.FATAL
+            2u -> HealthSeverity.SERIOUS
+            3u -> HealthSeverity.WARNING
+            4u -> HealthSeverity.INFO
+            else -> HealthSeverity.UNKNOWN
+        }
+        PrinterCondition("HMS_$id", severity,
+            description = if (id == "0300_0100_0001_0001") "Abnormal heatbed temperature" else null,
+            requiresIntervention = severity == HealthSeverity.FATAL)
+    }.distinctBy { it.code }
+}
+
+private fun printConditions(element: JsonElement?): List<PrinterCondition>? {
+    val code = unsignedCode(element) ?: return null
+    if (code == 0u) return emptyList()
+    val id = code.hexCode().chunked(4).joinToString("_")
+    val condition = when (id) {
+        "0700_8003" -> PrinterCondition(id, description = "Could not retract filament from the extruder",
+            requiresIntervention = true)
+        "0300_400C" -> PrinterCondition(id, HealthSeverity.INFO, "Print canceled")
+        else -> PrinterCondition(id)
+    }
+    return listOf(condition)
 }
 
 private fun JsonObject.obj(key: String) = this[key] as? JsonObject

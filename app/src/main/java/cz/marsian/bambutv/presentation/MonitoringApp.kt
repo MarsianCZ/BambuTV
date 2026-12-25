@@ -54,6 +54,7 @@ import cz.marsian.bambutv.data.session.TelemetrySourceMode
 import cz.marsian.bambutv.presentation.camera.CameraPreview
 import cz.marsian.bambutv.presentation.camera.CameraProofScreen
 import cz.marsian.bambutv.presentation.camera.cameraStatus
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -134,6 +135,7 @@ private fun DashboardScreen(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        state.alert?.let { AlertBanner(it) }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             CameraPreview(camera, owner, Modifier.weight(1.7f).fillMaxHeight().clip(RoundedCornerShape(16.dp)))
             Column(
@@ -141,8 +143,11 @@ private fun DashboardScreen(
                     .background(AppSurface).padding(horizontal = 19.dp, vertical = 13.dp),
                 verticalArrangement = Arrangement.SpaceEvenly,
             ) {
-                Text(state.printer.takeUnless { it == "—" } ?: "Printer state unavailable",
-                    color = AppText, style = MaterialTheme.typography.titleLarge)
+                Column {
+                    Text(state.printer.takeUnless { it == "—" } ?: "Printer state unavailable",
+                        color = AppText, style = MaterialTheme.typography.titleLarge)
+                    state.speed?.let { Text(it, color = AppMuted, style = MaterialTheme.typography.bodyMedium) }
+                }
                 Text(
                     state.jobName.takeUnless { it == "—" } ?: "Job name unavailable",
                     color = AppText, style = MaterialTheme.typography.titleMedium,
@@ -169,6 +174,7 @@ private fun DashboardScreen(
                     else -> state.nozzles.take(2).ifEmpty { listOf(TemperatureDisplay("Nozzle", "— / —")) }
                 }
                 (nozzles + state.bed).forEach { Reading(it.label, it.values) }
+                state.chamber?.let { Reading("Chamber", it) }
                 if (state.nozzles.size > nozzles.count { it in state.nozzles }) {
                     Text("More extruder details in diagnostics", color = AppMuted)
                 }
@@ -208,6 +214,19 @@ private fun DashboardScreen(
             }
         }
     }
+}
+
+@Composable
+private fun AlertBanner(alert: String, modifier: Modifier = Modifier) {
+    Text(
+        alert,
+        modifier.background(AppBackground, RoundedCornerShape(8.dp))
+            .border(1.dp, AppWarning, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+        color = AppWarning,
+        style = MaterialTheme.typography.titleMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -261,9 +280,20 @@ private fun FullCameraScreen(
 ) {
     val overlayFocus = remember { FocusRequester() }
     var overlayFocused by remember { mutableStateOf(false) }
+    val alert = state.alert
+    var showAlert by remember(alert) { mutableStateOf(alert != null) }
+    LaunchedEffect(alert) {
+        if (alert != null) {
+            delay(7_000)
+            showAlert = false
+        }
+    }
     LaunchedEffect(Unit) { overlayFocus.requestFocus() }
     Box(Modifier.fillMaxSize()) {
         CameraPreview(camera, owner, Modifier.fillMaxSize())
+        if (showAlert && alert != null) {
+            AlertBanner(alert, Modifier.align(Alignment.TopCenter).padding(start = 32.dp, top = 62.dp, end = 32.dp))
+        }
         if (owner.isSimulation) {
             Box(Modifier.align(Alignment.TopEnd).padding(horizontal = 32.dp, vertical = 22.dp)) {
                 SimulationLabel(owner)
