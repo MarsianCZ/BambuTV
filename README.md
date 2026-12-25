@@ -6,8 +6,8 @@ BambuTV is intended to provide an at-a-glance view of an ongoing print from the 
 
 ## Features
 
-- Live printer camera and print status, progress, remaining time and layer information.
-- Nozzle and bed temperatures, and AMS/filament status where available.
+- Live printer camera and print job name, status, progress, remaining time and layer information.
+- Actual and target nozzle and bed temperatures, per-extruder readings, and AMS materials, colors and active tray where supported.
 - Full-screen camera view with an optional telemetry overlay.
 - Remote-control navigation and a dark, readable, ten-foot interface.
 - Local read-only monitoring for one printer. Compatibility with the target X2D and TCL television is pending.
@@ -18,6 +18,7 @@ The initial release will focus on monitoring a single printer. Printer controls,
 
 - [Application design and development roadmap](docs/design.md) — scope, TV experience, architecture, candidate protocols, technical validation and milestones.
 - [Android MQTT integration](docs/mqtt-integration.md) — implementation, security model, verification record and limitations.
+- [Extended printer telemetry](docs/extended-telemetry.md) — capture evidence, field mappings and freshness policy.
 - [Printer session lifecycle](docs/session-lifecycle.md) — lifecycle owner, channel cleanup, provenance and verification record.
 - [Connectivity proof of concept tools](Tools/README.md) — local network diagnostics for MQTT and camera connectivity.
 - [Connectivity findings](docs/connectivity-findings.md) — verified results, assumptions and pending hardware checks.
@@ -26,7 +27,7 @@ The initial release will focus on monitoring a single printer. Printer controls,
 
 The app opens on the TV dashboard. Open **Full-screen camera** for an aspect-ratio-preserving view with a Select-controlled telemetry overlay. **Setup & diagnostics** provides saved printer setup, separate MQTT and camera retry and disconnect controls, and camera resolution and first-frame timing. Back returns to the dashboard and restores focus to the control that opened the screen.
 
-Select **Start simulation** to use BambuTV without a printer. In diagnostics, **Next** cycles through printing, idle, paused, completed, printer error, unknown state, missing and stale readings, MQTT failure, and unavailable and interrupted camera scenarios. The synthetic preview runs locally. Stopped simulation retains its labeled snapshot and removes the preview.
+Select **Start simulation** to use BambuTV without a printer. In diagnostics, **Next** cycles through dual-extruder printing, single-nozzle and sparse reports, partial updates, stale readings, job transitions, and independent MQTT and camera failures. The synthetic preview runs locally. Stopped simulation retains its labeled snapshot and removes the preview. Open **Telemetry details** for additional extruders, nozzle diameters, AMS temperatures, and reported external slots.
 
 The three screens share one foreground-owned printer session. The dashboard displays stale fields explicitly and estimates finish time only from fresh printing state and remaining time. On first launch, open **Setup & diagnostics**, enter the printer address, certificate serial and LAN access code, then choose **Save and connect**. The app saves one printer locally and reconnects both channels on the next launch. **Disconnect all** keeps the saved printer and stops both channels until you reconnect or relaunch the process. **Edit printer** lets you keep the code for the same address and serial or enter a new one. **Forget printer** removes the saved configuration after confirmation.
 

@@ -7,6 +7,7 @@ import cz.marsian.bambutv.data.printer.SimulatorScenario
 import cz.marsian.bambutv.data.printer.TelemetrySource
 import cz.marsian.bambutv.data.printer.snapshot
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
+import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
@@ -25,9 +26,14 @@ class DashboardStateTest {
         assertEquals("42%", display.progress)
         assertEquals("1h 14m", display.remaining)
         assertEquals("118 / 200", display.layers)
-        assertEquals("218.5 °C", display.nozzle)
-        assertEquals("60 °C", display.bed)
-        assertEquals("2 modules", display.ams)
+        assertTrue(display.jobName.startsWith("Modular storage organizer"))
+        assertEquals(listOf("40 °C / 0 °C", "218 °C / 220 °C"), display.nozzles.map { it.values })
+        assertEquals("60 °C / 65 °C", display.bed.values)
+        assertEquals("0.6 mm", display.nozzles[1].diameter)
+        assertEquals("Not detected", display.ams.single().trays[2].material)
+        val active = display.ams.single().trays.single { it.active }
+        assertEquals("PLA", active.material)
+        assertEquals(Integer.valueOf(0xEFC570), active.rgb)
         assertEquals(now.plusSeconds(74 * 60L - 2), display.completion)
         assertNull(live.copy(clockMillis = 31_000).dashboard(now).completion)
         assertNull(live.copy(connectionStartedAtMillis = 21_000).dashboard(now).completion)
@@ -43,6 +49,9 @@ class DashboardStateTest {
         assertFalse(stale.progressFresh)
         assertEquals("118 · stale / 200 · stale", stale.layers)
         assertNull(stale.completion)
+        assertFalse(stale.ams.single().trays.any { it.active })
+        assertTrue(stale.ams.single().trays.first().colorStale)
+        assertEquals("218 °C · stale / 220 °C · stale", stale.nozzles[1].values)
         val stopped = SimulatorScenario.PRINTING.snapshot(reducer, 20_000, 0).copy(phase = MqttPhase.DISCONNECTED)
         assertTrue(stopped.forMode(TelemetrySourceMode.SIMULATED).simulated)
         assertEquals("42% · stale", stopped.dashboard(now).progress)
@@ -68,5 +77,20 @@ class DashboardStateTest {
         val partial = printing.copy(telemetry = printing.telemetry.copy(job = printing.telemetry.job.copy(state = null)))
         assertEquals("1h 14m", partial.dashboard(now).remaining)
         assertNull(partial.dashboard(now).completion)
+    }
+
+    @Test
+    fun singleNozzleDoesNotImplyAmsAndOldConfigurationCannotSupplyDetails() {
+        val paused = SimulatorScenario.PAUSED.snapshot(reducer, 20_000, 0).dashboard(now)
+        assertEquals("208 °C / 210 °C", paused.unassignedNozzle?.values)
+        assertTrue(paused.nozzles.isEmpty())
+        assertTrue(paused.ams.isEmpty())
+        val report = SimulatorScenario.PRINTING.snapshot(reducer, 20_000, 0)
+            .copy(source = TelemetrySource.LIVE_PRINTER, configurationRevision = 1)
+        val owner = PrinterSessionOwnerState(sourceMode = TelemetrySourceMode.LIVE, configurationRevision = 2)
+        val display = report.forOwner(owner).dashboard(now)
+        assertEquals("—", display.jobName)
+        assertTrue(display.ams.isEmpty())
+        assertTrue(display.nozzles.isEmpty())
     }
 }

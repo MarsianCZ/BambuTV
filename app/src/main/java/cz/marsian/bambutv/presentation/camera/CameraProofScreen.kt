@@ -61,6 +61,11 @@ import cz.marsian.bambutv.data.printer.TelemetrySource
 import cz.marsian.bambutv.data.session.PrinterSessionCoordinator
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
 import cz.marsian.bambutv.presentation.forOwner
+import cz.marsian.bambutv.presentation.DashboardState
+import cz.marsian.bambutv.presentation.FilamentDisplay
+import cz.marsian.bambutv.presentation.FilamentReading
+import cz.marsian.bambutv.presentation.dashboard
+import java.time.Instant
 
 @Composable
 internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: PrinterSetup, back: () -> Unit) {
@@ -81,6 +86,16 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
     val mqtt by coordinator.mqttState.collectAsState()
     val camera by coordinator.cameraState.collectAsState()
     val visibleMqtt = mqtt.forOwner(owner)
+    val dashboard = visibleMqtt.dashboard(Instant.now())
+    val telemetryFocus = remember { FocusRequester() }
+    var showTelemetry by remember { mutableStateOf(false) }
+    var restoreTelemetryFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(showTelemetry) {
+        if (!showTelemetry && restoreTelemetryFocus) {
+            telemetryFocus.requestFocus()
+            restoreTelemetryFocus = false
+        }
+    }
     val simulating = owner.sourceMode == TelemetrySourceMode.SIMULATED && owner.mqttDesired
     var scenario by remember { mutableStateOf(owner.simulatorScenario) }
     LaunchedEffect(Unit) { backFocus.requestFocus() }
@@ -172,7 +187,7 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                     accessCode.edit { replace(0, length, "") }
                     if (simulating) coordinator.stopSimulator() else coordinator.startSimulator(scenario)
                 }) { Text(if (simulating) "Stop simulation" else "Start simulation") }
-                Button(onClick = {
+                Button(modifier = Modifier.focusProperties { right = telemetryFocus }, onClick = {
                     scenario = SimulatorScenario.entries[(scenario.ordinal + 1) % SimulatorScenario.entries.size]
                     if (simulating) coordinator.startSimulator(scenario)
                 }) { Text("Next") }
@@ -208,7 +223,7 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
             camera.diagnostic?.let {
                 Text(it, color = AppWarning, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-            TelemetryPanel(visibleMqtt)
+            TelemetryPanel(visibleMqtt, dashboard)
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -222,6 +237,9 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Button(onClick = { showTelemetry = true }, modifier = Modifier.focusRequester(telemetryFocus)) {
+                    Text("Telemetry details")
+                }
                 if (owner.hasConfiguration && (!owner.mqttDesired || visibleMqtt.phase == MqttPhase.FAILED)) {
                     Button(enabled = !setupState.busy, onClick = coordinator::retryMqtt) { Text("Retry MQTT") }
                 }
@@ -229,6 +247,12 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                     Button(enabled = !setupState.busy, onClick = coordinator::stopMqtt) { Text("Disconnect MQTT") }
                 }
             }
+        }
+    }
+    if (showTelemetry) {
+        TelemetryDetails(dashboard, visibleMqtt.simulated) {
+            restoreTelemetryFocus = true
+            showTelemetry = false
         }
     }
     if (confirmingForget) {
@@ -259,21 +283,7 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
 }
 
 @Composable
-private fun TelemetryPanel(state: MqttSessionState) {
-    fun value(field: String, raw: String?): String {
-        if (raw == null) return "— · unavailable"
-        if (state.source == TelemetrySource.SIMULATOR) {
-            return "$raw  • SIMULATED${if (state.isFieldLive(field)) "" else " · stale"}"
-        }
-        return if (state.isFieldLive(field)) "$raw  • live" else "$raw  • stale"
-    }
-    fun layerValue(): String {
-        val current = state.telemetry.job.currentLayer
-        val total = state.telemetry.job.totalLayers
-        if (current == null && total == null) return "—"
-        return "${value("layer", current?.toString())} / ${value("totalLayers", total?.toString())}"
-    }
-
+private fun TelemetryPanel(state: MqttSessionState, dashboard: DashboardState) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -284,16 +294,61 @@ private fun TelemetryPanel(state: MqttSessionState) {
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("PRINTER  ·  ${state.phase.label()}", style = MaterialTheme.typography.labelLarge, color = AppMuted)
-            Text(value("state", state.telemetry.job.state), style = MaterialTheme.typography.titleMedium, color = AppText)
-            Text("Progress  ${value("progress", state.telemetry.job.progressPercent?.let { "$it%" })}", style = MaterialTheme.typography.bodyMedium, color = AppText)
-            Text("Remaining  ${value("remaining", state.telemetry.job.remainingMinutes?.let(::formatMinutes))}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text(dashboard.printer, style = MaterialTheme.typography.titleMedium, color = AppText)
+            Text("Progress  ${dashboard.progress}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Remaining  ${dashboard.remaining}", style = MaterialTheme.typography.bodyMedium, color = AppText)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("TEMPERATURES  ·  LAYERS", style = MaterialTheme.typography.labelLarge, color = AppMuted)
-            Text("Layer  ${layerValue()}", style = MaterialTheme.typography.bodyMedium, color = AppText)
-            Text("Nozzle  ${value("nozzle", state.telemetry.temperatures.nozzleTemperatureC?.let { "${formatTemperature(it)} °C" })}", style = MaterialTheme.typography.bodyMedium, color = AppText)
-            Text("Bed  ${value("bed", state.telemetry.temperatures.bedTemperatureC?.let { "${formatTemperature(it)} °C" })}   ·   AMS  ${value("amsCount", state.telemetry.ams.reportedModuleCount?.let { "$it module(s) reported" })}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Layer  ${dashboard.layers}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Bed  ${dashboard.bed.values}", style = MaterialTheme.typography.bodyMedium, color = AppText)
+            Text("Job  ${dashboard.jobName}", style = MaterialTheme.typography.bodyMedium, color = AppText,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+@Composable
+private fun TelemetryDetails(state: DashboardState, simulated: Boolean, close: () -> Unit) {
+    val rows = buildList<Pair<String, FilamentDisplay?>> {
+        add("Job  ${state.jobName}" to null)
+        add("Temperatures · actual / target" to null)
+        for (nozzle in state.nozzles) {
+            add("${nozzle.label}  ${nozzle.values}   ·   Diameter  ${nozzle.diameter}" to null)
+        }
+        add("Bed  ${state.bed.values}" to null)
+        for (module in state.ams) {
+            add("AMS ${module.id}${if (module.stale) " · stale" else ""}   ·   Temperature  ${module.temperature}" to null)
+            for (slot in module.trays) add("AMS ${module.id} · Tray ${slot.id}" to slot)
+        }
+        for (slot in state.external) add("External slot ${slot.id}" to slot)
+        state.unassignedNozzle?.let { add("${it.label}  ${it.values}" to null) }
+    }.chunked(5)
+    var page by remember { mutableStateOf(0) }
+    val displayed = page.coerceAtMost(rows.lastIndex)
+    val closeFocus = remember { FocusRequester() }
+    Dialog(onDismissRequest = close) {
+        Column(
+            Modifier.fillMaxWidth().background(AppSurface, RoundedCornerShape(16.dp)).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                if (simulated) "Telemetry details · SIMULATED" else "Telemetry details",
+                style = MaterialTheme.typography.titleLarge, color = AppText,
+            )
+            for ((label, slot) in rows[displayed]) {
+                if (slot != null) FilamentReading(label, slot)
+                else Text(label, color = AppText, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(close, Modifier.focusRequester(closeFocus)) { Text("Close") }
+                if (rows.size > 1) {
+                    Button(onClick = { page = (displayed + 1) % rows.size }) { Text("Next page") }
+                    Text("${displayed + 1} / ${rows.size}", color = AppMuted)
+                }
+            }
+        }
+        LaunchedEffect(Unit) { closeFocus.requestFocus() }
     }
 }
 
@@ -314,15 +369,6 @@ private fun TelemetrySource.label(phase: MqttPhase): String = when (this) {
     TelemetrySource.LIVE_PRINTER -> if (phase == MqttPhase.DISCONNECTED) "last-known live data" else "live source"
     TelemetrySource.SIMULATOR -> if (phase == MqttPhase.SIMULATED) "SIMULATED" else "SIMULATED snapshot"
 }
-
-private fun formatMinutes(minutes: Int): String {
-    val hours = minutes / 60
-    val remainder = minutes % 60
-    return if (hours > 0) "${hours}h ${remainder}m" else "${remainder}m"
-}
-
-private fun formatTemperature(value: Double): String =
-    if (value % 1.0 == 0.0) value.toInt().toString() else "%.1f".format(java.util.Locale.US, value)
 
 @Composable
 private fun SetupField(

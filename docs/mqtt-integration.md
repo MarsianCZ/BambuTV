@@ -21,7 +21,7 @@ The implementation does not set a separate SNI override: HiveMQ uses the entered
 
 ## Telemetry and freshness
 
-`PrinterTelemetryReducer` parses JSON without exposing HiveMQ types or raw payloads to the Compose screen. It maps observed fields for `gcode_state`, progress, remaining minutes, layer counts, nozzle and bed temperatures, and a limited AMS count. The `print.3D` layer paths take precedence when present; malformed preferred values are ignored and do not fall back to a conflicting legacy value. Explicit JSON null clears a known value. Missing and malformed values preserve the last valid value. Unknown fields and unrelated reports do not update telemetry freshness.
+`PrinterTelemetryReducer` parses JSON into job, temperature, and filament data without exposing HiveMQ types or raw payloads to Compose. It merges extruders, AMS modules and trays by ID, clears job-scoped values at recognized job boundaries, and tracks actual and target readings and each filament field independently. The `print.3D` layer paths take precedence when present. Explicit null clears recognized values and omitted or malformed readings preserve the last valid data. See the [capture analysis](extended-telemetry.md) for decoding, selector limits, and collection clear rules.
 
 The AMS count reports only the length of the observed `print.ams.ams` array. The app does not infer tray identity, filament details, or the meaning of array positions. Job metadata, chamber temperature, a second nozzle, and a complete initial snapshot are not fabricated.
 

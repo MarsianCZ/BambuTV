@@ -2,6 +2,7 @@ package cz.marsian.bambutv.presentation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +32,8 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -139,6 +143,11 @@ private fun DashboardScreen(
             ) {
                 Text(state.printer.takeUnless { it == "—" } ?: "Printer state unavailable",
                     color = AppText, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    state.jobName.takeUnless { it == "—" } ?: "Job name unavailable",
+                    color = AppText, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 Text(state.progress, color = if (state.progressFresh) BambuGreen else AppMuted,
                     style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold))
                 ProgressTrack(state)
@@ -148,9 +157,42 @@ private fun DashboardScreen(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            listOf("Nozzle" to state.nozzle, "Bed" to state.bed, "AMS" to state.ams).forEach { (label, value) ->
-                Box(Modifier.weight(1f).background(AppSurface, RoundedCornerShape(12.dp)).padding(12.dp)) {
-                    Reading(label, value)
+            Column(
+                Modifier.weight(1f).background(AppSurface, RoundedCornerShape(12.dp)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text("Temperatures · actual / target", color = AppMuted, style = MaterialTheme.typography.bodyMedium)
+                val measuredNozzles = state.nozzles.filter { it.values != "— / —" }
+                val nozzles = when {
+                    measuredNozzles.isNotEmpty() -> measuredNozzles.take(2)
+                    state.unassignedNozzle != null -> listOf(state.unassignedNozzle.copy(label = "Nozzle"))
+                    else -> state.nozzles.take(2).ifEmpty { listOf(TemperatureDisplay("Nozzle", "— / —")) }
+                }
+                (nozzles + state.bed).forEach { Reading(it.label, it.values) }
+                if (state.nozzles.size > nozzles.count { it in state.nozzles }) {
+                    Text("More extruder details in diagnostics", color = AppMuted)
+                }
+            }
+            Column(
+                Modifier.weight(1f).background(AppSurface, RoundedCornerShape(12.dp)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val module = state.ams.firstOrNull()
+                val heading = when {
+                    module == null -> "AMS unavailable"
+                    state.ams.size > 1 -> "${state.ams.size} reported AMS modules · showing AMS ${module.id}"
+                    else -> "AMS ${module.id}"
+                }
+                Text(if (module?.stale == true) "$heading · stale" else heading, color = AppMuted)
+                if (module != null) {
+                    val featured = module.trays.sortedByDescending { it.active }.take(4).sortedBy { it.id }
+                    for (pair in featured.chunked(2)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (tray in pair) FilamentReading("Tray ${tray.id}", tray, Modifier.weight(1f))
+                            if (pair.size == 1) Box(Modifier.weight(1f))
+                        }
+                    }
+                    if (featured.size < module.trays.size) Text("More trays in diagnostics", color = AppMuted)
                 }
             }
         }
@@ -189,6 +231,23 @@ private fun Reading(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(label, color = AppMuted, style = MaterialTheme.typography.bodyMedium)
         Text(value, color = AppText, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+internal fun FilamentReading(label: String, slot: FilamentDisplay, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        slot.rgb?.let { rgb ->
+            val shape = RoundedCornerShape(4.dp)
+            Box(Modifier.size(14.dp).background(Color(0xff000000.toInt() or rgb), shape).border(1.dp, AppMuted, shape))
+        }
+        val suffix = if (slot.colorStale) " · color stale" else ""
+        Text(
+            "$label${if (slot.active) " (active)" else ""} · ${slot.material}$suffix",
+            color = if (slot.active) BambuGreen else AppText,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

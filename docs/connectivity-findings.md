@@ -88,6 +88,8 @@ These observations are not proof that the endpoint is the intended X2D: the conf
 
 ## Telemetry observations
 
+The [extended telemetry analysis](extended-telemetry.md) covers all 603 print reports across the three local captures. It records corroborated job, packed temperature and AMS mappings and the limits of the chamber and filament selector evidence.
+
 The printing capture confirms the listed print state, progress, remaining-time, layer, nozzle/bed temperature, and AMS paths during an active print. The post-print capture confirms repeated `FINISH` reports with completed progress and zero remaining time. The concurrent capture adds a longer report sample and shows that one AMS reason path is optional across reports. Other candidate fields, including chamber temperature and error/warning records, remain unverified. These observations are not yet independently tied to an X2D.
 
 Snapshot versus incremental-report behavior is still unverified. The MQTT tool does not request a full state snapshot, and the captures do not establish which message is complete initial state or how reports behave after reconnect. The `printing.jsonl` reports shared one observed nested shape, while the longer concurrent sample omitted one AMS reason path from some reports. The tool subscribes to reports only and sends no printer command.

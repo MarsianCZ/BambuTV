@@ -1,6 +1,8 @@
 package cz.marsian.bambutv.presentation
 
+import cz.marsian.bambutv.data.printer.Filament
 import cz.marsian.bambutv.data.printer.MqttSessionState
+import cz.marsian.bambutv.data.printer.TrayAddress
 import cz.marsian.bambutv.data.printer.PrinterTelemetry
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
 import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
@@ -15,9 +17,29 @@ internal data class DashboardState(
     val remaining: String,
     val completion: Instant?,
     val layers: String,
-    val nozzle: String,
-    val bed: String,
-    val ams: String,
+    val jobName: String,
+    val nozzles: List<TemperatureDisplay>,
+    val unassignedNozzle: TemperatureDisplay?,
+    val bed: TemperatureDisplay,
+    val ams: List<AmsDisplay>,
+    val external: List<FilamentDisplay>,
+)
+
+internal data class TemperatureDisplay(val label: String, val values: String, val diameter: String = "—")
+
+internal data class FilamentDisplay(
+    val id: Int,
+    val material: String,
+    val rgb: Int?,
+    val colorStale: Boolean,
+    val active: Boolean = false,
+)
+
+internal data class AmsDisplay(
+    val id: Int,
+    val temperature: String,
+    val trays: List<FilamentDisplay>,
+    val stale: Boolean,
 )
 
 internal fun MqttSessionState.forOwner(owner: PrinterSessionOwnerState): MqttSessionState =
@@ -50,6 +72,40 @@ internal fun MqttSessionState.dashboard(now: Instant): DashboardState {
     } else null
     val progressField = PrinterTelemetry.PROGRESS
 
+    fun temperature(field: String, value: Double?) = reading(field, value?.let(::celsius))
+    val temperatures = telemetry.temperatures
+    val nozzles = temperatures.extruders.toSortedMap().map { (id, extruder) ->
+        val key = PrinterTelemetry.extruder(id)
+        TemperatureDisplay(
+            "Extruder $id",
+            "${temperature("$key/actual", extruder.actualC)} / ${temperature("$key/target", extruder.targetC)}",
+            reading("$key/diameter", extruder.nozzleDiameterMm?.let { "$it mm" }),
+        )
+    }
+    val active = telemetry.ams.activeTray?.takeIf {
+        val key = PrinterTelemetry.tray(it.moduleId, it.trayId)
+        isFieldLive(PrinterTelemetry.ACTIVE_TRAY) && (isFieldLive(key) || isFieldLive("$key/occupied"))
+    }
+    fun filament(id: Int, value: Filament, key: String, isActive: Boolean = false): FilamentDisplay {
+        val material = when {
+            value.occupied == false -> reading("$key/occupied", "Not detected")
+            value.material != null -> reading("$key/material", value.material)
+            else -> "Unavailable"
+        }
+        return FilamentDisplay(id, material, value.rgb, value.rgb != null && !isFieldLive("$key/color"), isActive)
+    }
+    val modules = telemetry.ams.modules.toSortedMap().map { (id, module) ->
+        val key = PrinterTelemetry.module(id)
+        AmsDisplay(
+            id,
+            temperature("$key/temperature", module.temperatureC),
+            module.trays.toSortedMap().map { (trayId, tray) ->
+                filament(trayId, tray, PrinterTelemetry.tray(id, trayId), active == TrayAddress(id, trayId))
+            },
+            !isFieldLive(key),
+        )
+    }
+
     return DashboardState(
         printer = reading(PrinterTelemetry.STATE, when (state) {
             null -> null
@@ -68,11 +124,24 @@ internal fun MqttSessionState.dashboard(now: Instant): DashboardState {
         completion = completion,
         layers = "${reading(PrinterTelemetry.LAYER, job.currentLayer?.toString())} / " +
             reading(PrinterTelemetry.TOTAL_LAYERS, job.totalLayers?.toString()),
-        nozzle = reading(PrinterTelemetry.NOZZLE, telemetry.temperatures.nozzleTemperatureC?.let(::celsius)),
-        bed = reading(PrinterTelemetry.BED, telemetry.temperatures.bedTemperatureC?.let(::celsius)),
-        ams = reading(PrinterTelemetry.AMS_COUNT, telemetry.ams.reportedModuleCount?.let {
-            if (it == 1) "1 module" else "$it modules"
-        }),
+        jobName = when {
+            job.name == null -> "—"
+            isFieldLive(PrinterTelemetry.JOB_NAME) -> job.name
+            else -> "Stale · ${job.name}"
+        },
+        nozzles = nozzles,
+        unassignedNozzle = if (temperatures.nozzleTemperatureC != null || temperatures.nozzleTargetC != null) {
+            TemperatureDisplay("Nozzle (unassigned)",
+                "${temperature(PrinterTelemetry.NOZZLE, temperatures.nozzleTemperatureC)} / " +
+                    temperature(PrinterTelemetry.NOZZLE_TARGET, temperatures.nozzleTargetC))
+        } else null,
+        bed = TemperatureDisplay("Bed",
+            "${temperature(PrinterTelemetry.BED, temperatures.bedTemperatureC)} / " +
+                temperature(PrinterTelemetry.BED_TARGET, temperatures.bedTargetC)),
+        ams = modules,
+        external = telemetry.ams.externalSlots.toSortedMap().map { (id, slot) ->
+            filament(id, slot, PrinterTelemetry.external(id))
+        },
     )
 }
 

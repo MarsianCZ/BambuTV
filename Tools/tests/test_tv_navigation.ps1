@@ -9,6 +9,8 @@ $ErrorActionPreference = 'Stop'
 $app = 'cz.marsian.bambutv'
 $activity = "$app/.MainActivity"
 $dumpPath = "/data/local/tmp/bambutv-ui-$PID.xml"
+$middleDot = [char]0xB7
+$degree = [char]0xB0
 
 function Invoke-TvAdb {
     & $Adb -s $Serial @args
@@ -73,6 +75,14 @@ try {
     Start-Sleep -Seconds 7
     $screen = Read-Screen
     Assert-Text $screen "SIMULATED $([char]0xB7) Printing"
+    Assert-Text $screen 'Modular storage organizer with reinforced corners and interchangeable drawer dividers'
+    Assert-Text $screen 'Extruder 0'
+    Assert-Text $screen 'Extruder 1'
+    Assert-Text $screen 'AMS 0'
+    Assert-Text $screen "Tray 2 $middleDot Not detected"
+    if (-not ($screen.SelectNodes('//node/@text') | Where-Object Value -Match "^Tray \d+ \(active\) $middleDot ")) {
+        throw 'Expected a resolved active filament on the dashboard.'
+    }
     $beforeNavigation = Read-Progress $screen
     if ($beforeNavigation -le 42) { throw 'The printing fixture did not advance.' }
 
@@ -129,7 +139,8 @@ try {
     Assert-Focus (Read-Screen) 'Next'
     foreach ($scenario in @(
         'Idle', 'Paused', 'Completed', 'Printer error', 'Unknown printer state',
-        'Missing telemetry', 'Stale telemetry', 'MQTT failure', 'Camera unavailable', 'Camera interrupted'
+        'Missing telemetry', 'Stale telemetry', 'MQTT failure', 'Camera unavailable', 'Camera interrupted',
+        'Partial updates', 'Job transition'
     )) {
         Send-RemoteKey DPAD_CENTER
         $screen = Read-Screen
@@ -141,6 +152,21 @@ try {
         }
         Assert-Focus $screen 'Next'
     }
+    Send-RemoteKey DPAD_CENTER DPAD_RIGHT
+    Assert-Focus (Read-Screen) 'Telemetry details'
+    Send-RemoteKey DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Close'
+    Assert-Text $screen "Telemetry details $middleDot SIMULATED"
+    if (-not ($screen.SelectNodes('//node/@text') | Where-Object Value -Match '^Extruder 1 .*Diameter  0\.6 mm$')) {
+        throw 'Expected the second nozzle diameter in diagnostics.'
+    }
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Text $screen "AMS 0   $middleDot   Temperature  29.5 ${degree}C"
+    Assert-Text $screen "AMS 0 $middleDot Tray 2 $middleDot Not detected"
+    Send-RemoteKey BACK
+    Assert-Focus (Read-Screen) 'Telemetry details'
     Write-Output 'All simulator scenarios were reachable by D-pad.'
 
     # A closed emulator loopback port exercises the actual Media3 player without a printer.

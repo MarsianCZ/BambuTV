@@ -248,6 +248,8 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [ ] Verify failure isolation and reconnect with a running RTSPS stream and live MQTT telemetry. Unit tests cover independent failures and bounded retry. The dashboard stage used synthetic inputs and closed emulator loopback ports.
 - [x] Implement the dashboard, camera overlay and remote navigation with in-memory diagnostics setup and deterministic scenarios.
 - [x] Add persistent credential storage and startup connection. See the [session lifecycle record](session-lifecycle.md).
+- [x] Extend read-only reports and the simulator with job names, per-extruder and bed actual/target readings, and AMS filament details. Show additional supported readings in paginated diagnostics. See [field evidence and limitations](extended-telemetry.md).
+- [ ] Confirm chamber temperature, AMS humidity units, external spool selection and multi-module tray mapping with independently identified hardware.
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
 
 The dashboard-stage Gradle run passed all 44 unit tests and assembled the debug APK. Unit coverage includes freshness and estimated completion, simulator scenarios, first-frame gating, terminal camera callbacks and channel isolation.

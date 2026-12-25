@@ -12,7 +12,7 @@ class PrinterTelemetryReducerTest {
     fun mapsObservedPrintFieldsAndThreeDLayerFields() {
         val result = reducer.reduce(
             PrinterTelemetry(),
-            """{"print":{"gcode_state":"RUNNING","mc_percent":62,"mc_remaining_time":84,"layer_num":10,"total_layer_num":11,"3D":{"layer_num":124,"total_layer_num":200},"nozzle_temper":218.5,"bed_temper":"60","ams":{"ams":[{},{}]}}}""",
+            """{"print":{"gcode_state":"RUNNING","mc_percent":62,"mc_remaining_time":84,"layer_num":10,"total_layer_num":11,"3D":{"layer_num":124,"total_layer_num":200},"nozzle_temper":218.5,"bed_temper":"60","ams":{"ams":[{"id":"0"},{"id":"2"}]}}}""",
             1_000,
         )
 
@@ -23,8 +23,8 @@ class PrinterTelemetryReducerTest {
         assertEquals(200, result.telemetry.job.totalLayers)
         assertEquals(218.5, result.telemetry.temperatures.nozzleTemperatureC!!, 0.0)
         assertEquals(60.0, result.telemetry.temperatures.bedTemperatureC!!, 0.0)
-        assertEquals(2, result.telemetry.ams.reportedModuleCount)
-        assertEquals(setOf("state", "progress", "remaining", "layer", "totalLayers", "nozzle", "bed", "amsCount"), result.updatedFields)
+        assertEquals(setOf(0, 2), result.telemetry.ams.modules.keys)
+        assertEquals(setOf("state", "progress", "remaining", "layer", "totalLayers", "nozzle", "bed", "ams/0", "ams/2"), result.updatedFields)
     }
 
     @Test
@@ -68,8 +68,8 @@ class PrinterTelemetryReducerTest {
     }
 
     @Test
-    fun malformedFieldsDoNotEraseGoodValuesAndNullAmsArrayClearsCount() {
-        val initial = reducer.reduce(PrinterTelemetry(), """{"print":{"layer_num":10,"ams":{"ams":[{},{}]}}}""", 1_000).telemetry
+    fun malformedFieldsDoNotEraseGoodValuesAndNullAmsArrayClearsModules() {
+        val initial = reducer.reduce(PrinterTelemetry(), """{"print":{"layer_num":10,"ams":{"ams":[{"id":"0"}]}}}""", 1_000).telemetry
         val update = reducer.reduce(
             initial,
             """{"print":{"layer_num":"unknown","ams":{"ams":null}}}""",
@@ -77,8 +77,8 @@ class PrinterTelemetryReducerTest {
         )
 
         assertEquals(10, update.telemetry.job.currentLayer)
-        assertEquals(null, update.telemetry.ams.reportedModuleCount)
-        assertEquals(setOf("amsCount"), update.updatedFields)
+        assertTrue(update.telemetry.ams.modules.isEmpty())
+        assertEquals(setOf("ams/0", "activeTray"), update.updatedFields)
     }
 
     @Test
