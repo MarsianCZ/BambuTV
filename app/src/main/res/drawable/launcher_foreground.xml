@@ -1,0 +1,7 @@
+<!-- Keep the entire screen outline inside the adaptive icon's mask-safe area. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/brand_mark"
+    android:insetLeft="21%"
+    android:insetRight="21%"
+    android:insetTop="28%"
+    android:insetBottom="28%" />

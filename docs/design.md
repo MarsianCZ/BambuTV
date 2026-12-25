@@ -34,6 +34,8 @@ These are ideas from the brainstorming discussion, not commitments for the first
 
 Design for a ten-foot interface, not a phone application scaled up. Use a dark, minimalist landscape layout, high contrast, large numbers, clear D-pad focus states and generously sized controls. Important print information should be legible at normal viewing distance; avoid dense tables on the dashboard.
 
+The independent BambuTV visual identity combines a display outline, an FDM nozzle and three printed layers in mint green on midnight navy. Use the same mark for the dashboard title, adaptive launcher icon and landscape TV banner; the banner includes the BambuTV wordmark. Keep the mark simple and legible under launcher icon masks.
+
 ### Main dashboard
 
 The camera is the dominant element, with print progress and the most important telemetry visible alongside it.

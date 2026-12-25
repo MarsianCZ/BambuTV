@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100dp"
+    android:height="76dp"
+    android:viewportWidth="100"
+    android:viewportHeight="76">
+    <!-- A TV frame containing an FDM nozzle and three printed layers. -->
+    <path
+        android:pathData="M14,4H86Q96,4 96,14V62Q96,72 86,72H14Q4,72 4,62V14Q4,4 14,4Z"
+        android:strokeColor="@color/brand_green"
+        android:strokeWidth="5.6" />
+    <path
+        android:pathData="M35,4V15Q35,23 43,23H57Q65,23 65,15V4"
+        android:strokeColor="@color/brand_green"
+        android:strokeWidth="5.2"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="@color/brand_green"
+        android:pathData="M43,22H57V28L52,34V36Q50,40 48,36V34L43,28Z" />
+    <path
+        android:pathData="M36,45H64M30,54H70M24,63H76"
+        android:strokeColor="@color/brand_green"
+        android:strokeWidth="6.4"
+        android:strokeLineCap="round" />
+</vector>

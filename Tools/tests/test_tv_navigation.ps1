@@ -75,6 +75,7 @@ function Test-KeepAwake {
     Invoke-TvAdb shell am force-stop --user current $app
     Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     $screen = Read-Screen
+    Assert-Text $screen 'BambuTV'
     Assert-Focus $screen 'Full-screen camera'
     Assert-Text $screen 'Keep awake: Off'
     Assert-KeepAwake $false

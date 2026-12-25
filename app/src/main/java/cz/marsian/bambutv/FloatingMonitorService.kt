@@ -166,7 +166,7 @@ class FloatingMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setSmallIcon(R.drawable.brand_mark)
             .setContentTitle("BambuTV Floating monitor")
             .setContentText("Printer monitoring is enabled")
             .setContentIntent(open)

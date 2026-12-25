@@ -1,6 +1,7 @@
 package cz.marsian.bambutv.presentation
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -28,11 +29,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -47,6 +52,7 @@ import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.AppWarning
 import cz.marsian.bambutv.BambuGreen
 import cz.marsian.bambutv.FloatingMonitorState
+import cz.marsian.bambutv.R
 import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.printer.MqttPhase
 import cz.marsian.bambutv.data.session.PrinterSessionCoordinator
@@ -198,7 +204,7 @@ private fun DashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("BambuTV", style = MaterialTheme.typography.headlineMedium, color = AppText)
+            BrandTitle()
             if (owner.isSimulation) SimulationLabel(owner)
             Text(
                 "MQTT · ${mqttPhase.summary()}    |    ${cameraStatus(camera, owner)}",
@@ -293,6 +299,29 @@ private fun DashboardScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BrandTitle() {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.brand_mark),
+            contentDescription = null,
+            modifier = Modifier.size(width = 40.dp, height = 30.4.dp),
+        )
+        Text(
+            text = buildAnnotatedString {
+                append("Bambu")
+                withStyle(SpanStyle(color = BambuGreen)) { append("TV") }
+            },
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+            color = AppText,
+            maxLines = 1,
+        )
     }
 }
 
