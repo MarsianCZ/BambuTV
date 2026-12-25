@@ -67,19 +67,23 @@ class PrinterSessionCoordinatorTest {
     }
 
     @Test
-    fun cameraAndMqttFailuresRemainIndependentAndCanBeRetriedSeparately() {
+    fun cameraAndMqttRecoveryRemainIndependentAndCanBeRetriedSeparately() {
         val mqtt = FakeMqtt()
         val camera = FakeCamera()
         val owner = PrinterSessionCoordinator(mqtt, camera)
         owner.onForeground()
         owner.connectBoth(configuration("TVTEST123"))
 
-        mqtt.setState(MqttSessionState(phase = MqttPhase.FAILED, source = TelemetrySource.LIVE_PRINTER, configurationRevision = owner.state.value.configurationRevision))
-        camera.setState(CameraSessionState(phase = CameraPhase.FAILED, diagnostic = "synthetic failure"))
+        mqtt.setState(MqttSessionState(phase = MqttPhase.RECONNECTING, source = TelemetrySource.LIVE_PRINTER, configurationRevision = owner.state.value.configurationRevision))
+        camera.setState(CameraSessionState(phase = CameraPhase.PLAYING))
         owner.retryMqtt()
         assertEquals(2, mqtt.connectCalls)
         assertEquals(1, camera.connectCalls)
+        assertEquals(CameraPhase.PLAYING, camera.state.value.phase)
+        mqtt.setState(mqtt.state.value.copy(phase = MqttPhase.LIVE))
+        camera.setState(CameraSessionState(phase = CameraPhase.RECONNECTING))
         owner.retryCamera()
+        assertEquals(MqttPhase.LIVE, mqtt.state.value.phase)
         assertEquals(2, mqtt.connectCalls)
         assertEquals(2, camera.connectCalls)
         assertTrue(owner.state.value.mqttDesired)
@@ -399,7 +403,7 @@ class PrinterSessionCoordinatorTest {
         override fun suspendPlayback() {
             suspendCalls++
             val previous = mutableState.value
-            mutableState.value = if (previous.phase == CameraPhase.FAILED || previous.phase == CameraPhase.INTERRUPTED) {
+            mutableState.value = if (previous.phase == CameraPhase.FAILED) {
                 previous.copy(player = null, hasRenderedFrame = false)
             } else CameraSessionState(phase = CameraPhase.SUSPENDED)
         }

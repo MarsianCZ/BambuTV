@@ -19,7 +19,7 @@ internal class BambuTlsSocketFactory(
     context: Context,
     destinationHost: String,
     expectedIdentity: String,
-) : SSLSocketFactory() {
+) : SSLSocketFactory(), AutoCloseable {
     private val delegate: SSLSocketFactory
     private val routeFactory: RoutedSocketFactory
 
@@ -29,6 +29,10 @@ internal class BambuTlsSocketFactory(
         ).socketFactory
         routeFactory = RoutedSocketFactory(delegate, destinationHost, expectedIdentity)
     }
+
+    fun cancelPendingConnections() = routeFactory.close(pendingOnly = true)
+
+    override fun close() = routeFactory.close(pendingOnly = false)
 
     override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
 
@@ -68,6 +72,21 @@ internal class BambuTlsSocketFactory(
         private val destinationHost: String,
         private val expectedIdentity: String,
     ) {
+        private val transports = mutableSetOf<Socket>()
+        private val pending = mutableSetOf<Socket>()
+        private var closed = false
+
+        fun close(pendingOnly: Boolean) {
+            val sockets = synchronized(this) {
+                closed = true
+                val socketsToClose = if (pendingOnly) pending.toList() else transports.toList()
+                transports.removeAll(socketsToClose.toSet())
+                pending.clear()
+                socketsToClose
+            }
+            sockets.forEach { runCatching { it.close() } }
+        }
+
         fun createSocket(host: String, port: Int): Socket =
             createSocket(host, port, localAddress = null, localPort = 0)
 
@@ -78,10 +97,16 @@ internal class BambuTlsSocketFactory(
             localPort: Int,
         ): Socket {
             if (!normalizeHost(host).equals(normalizeHost(destinationHost), ignoreCase = true)) {
-                throw IOException("RTSP requested an unexpected printer address.")
+                throw java.net.ProtocolException("RTSP requested an unexpected printer address.")
             }
 
             val transport = Socket()
+            synchronized(this) {
+                if (closed) throw IOException("Camera transport has closed.")
+                transports.removeAll { it.isClosed }
+                transports.add(transport)
+                pending.add(transport)
+            }
             try {
                 if (localAddress != null) {
                     transport.bind(InetSocketAddress(localAddress, localPort))
@@ -97,8 +122,16 @@ internal class BambuTlsSocketFactory(
                 secureSocket.soTimeout = CONNECT_TIMEOUT_MS
                 secureSocket.startHandshake()
                 secureSocket.soTimeout = 0
+                synchronized(this) {
+                    if (closed) throw IOException("Camera transport has closed.")
+                    pending.remove(transport)
+                }
                 return secureSocket
             } catch (error: Exception) {
+                synchronized(this) {
+                    pending.remove(transport)
+                    transports.remove(transport)
+                }
                 runCatching { transport.close() }
                 throw error
             }

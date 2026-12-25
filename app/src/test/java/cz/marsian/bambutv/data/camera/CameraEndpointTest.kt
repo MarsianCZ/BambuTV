@@ -1,5 +1,6 @@
 package cz.marsian.bambutv.data.camera
 
+import androidx.media3.exoplayer.rtsp.RtspMediaSource.RtspPlaybackException
 import java.net.URI
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,15 +50,12 @@ class CameraEndpointTest {
     }
 
     @Test
-    fun doesNotRevealAccessCodeInToStringOrSanitizedDiagnostic() {
+    fun doesNotRevealAccessCodeInToStringOrPlaybackDiagnostic() {
         val endpoint = CameraEndpoint.create("printer.local", "TVTEST123", "synthetic-code")
-        val diagnostic = sanitizeCameraError(
-            "failed at rtsp://bblp:synthetic-code@TVTEST123:322/streaming/live/1",
-            listOf("synthetic-code"),
-        )
+        val diagnostic = CameraFailureClassifier.classify(RtspPlaybackException(endpoint.mediaUri())).diagnostic
 
         assertFalse(endpoint.toString().contains("synthetic-code"))
         assertFalse(diagnostic.contains("synthetic-code"))
-        assertTrue(diagnostic.contains("[redacted]"))
+        assertFalse(diagnostic.contains("rtsps://"))
     }
 }

@@ -1,5 +1,7 @@
 package cz.marsian.bambutv.presentation.camera
 
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -9,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -19,7 +23,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
@@ -42,12 +45,12 @@ internal fun cameraStatus(camera: CameraSessionState, owner: PrinterSessionOwner
             else -> "Synthetic camera preview"
         }
     } else when (camera.phase) {
-        CameraPhase.STOPPED -> "Camera unavailable"
+        CameraPhase.STOPPED -> "Camera disconnected"
         CameraPhase.CONNECTING -> "Connecting camera…"
         CameraPhase.BUFFERING -> "Waiting for camera image…"
         CameraPhase.PLAYING -> "Live camera"
         CameraPhase.REBUFFERING -> "Camera rebuffering…"
-        CameraPhase.INTERRUPTED -> "Camera interrupted"
+        CameraPhase.RECONNECTING -> "Camera reconnecting…"
         CameraPhase.FAILED -> "Camera failed"
         CameraPhase.SUSPENDED -> "Camera suspended"
     }
@@ -63,7 +66,7 @@ internal fun CameraPreview(
         if (synthetic && owner.simulatorScenario != SimulatorScenario.CAMERA_UNAVAILABLE) {
             SyntheticImage(Modifier.aspectRatio(16f / 9f))
         } else if (owner.sourceMode != TelemetrySourceMode.SIMULATED) {
-            camera.player?.let { CameraPlayer(it, Modifier.fillMaxSize()) }
+            camera.player?.let { player -> key(player) { CameraPlayer(camera, Modifier.fillMaxSize()) } }
         }
         if (synthetic || camera.phase != CameraPhase.PLAYING) {
             val label = cameraStatus(camera, owner)
@@ -85,7 +88,15 @@ internal fun CameraPreview(
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 @Composable
-private fun CameraPlayer(player: ExoPlayer, modifier: Modifier) {
+private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier) {
+    val surfaceChanged = camera.onSurfaceChanged
+    val callback = remember(surfaceChanged) {
+        object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) { surfaceChanged?.invoke(holder, true) }
+            override fun surfaceDestroyed(holder: SurfaceHolder) { surfaceChanged?.invoke(holder, false) }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        }
+    }
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -94,10 +105,17 @@ private fun CameraPlayer(player: ExoPlayer, modifier: Modifier) {
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 isFocusable = false
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                (videoSurfaceView as? SurfaceView)?.holder?.addCallback(callback)
             }
         },
-        update = { it.player = player },
-        onRelease = { it.player = null },
+        update = { it.player = camera.player },
+        onRelease = {
+            (it.videoSurfaceView as? SurfaceView)?.holder?.let { holder ->
+                holder.removeCallback(callback)
+                surfaceChanged?.invoke(holder, false)
+            }
+            it.player = null
+        },
     )
 }
 

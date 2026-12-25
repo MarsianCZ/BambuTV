@@ -2,8 +2,11 @@ package cz.marsian.bambutv.data.printer
 
 import android.content.Context
 import com.hivemq.client.mqtt.MqttClient
+import com.hivemq.client.mqtt.exceptions.ConnectionClosedException
 import com.hivemq.client.mqtt.mqtt3.Mqtt3AsyncClient
 import com.hivemq.client.mqtt.mqtt3.exceptions.Mqtt3ConnAckException
+import com.hivemq.client.mqtt.mqtt3.exceptions.Mqtt3SubAckException
+import com.hivemq.client.mqtt.mqtt3.message.subscribe.suback.Mqtt3SubAckReturnCode
 import com.hivemq.client.mqtt.mqtt3.message.connect.connack.Mqtt3ConnAckReturnCode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,15 +16,22 @@ import cz.marsian.bambutv.data.security.BambuTrustManager
 import cz.marsian.bambutv.data.session.AndroidMonotonicClock
 import cz.marsian.bambutv.data.session.MonotonicClock
 import cz.marsian.bambutv.data.configuration.PrinterConfiguration
-import cz.marsian.bambutv.data.session.RetryBackoffPolicy
+import cz.marsian.bambutv.data.session.ConnectionFailure
+import cz.marsian.bambutv.data.session.ConnectionRetryPolicy
+import cz.marsian.bambutv.data.session.FailureKind
+import cz.marsian.bambutv.data.session.causeChain
+import cz.marsian.bambutv.data.session.containsTransportFailure
+import cz.marsian.bambutv.data.session.containsTrustFailure
 import java.nio.charset.StandardCharsets
-import java.security.cert.X509Certificate
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import java.io.IOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 
 internal enum class MqttPhase {
     DISCONNECTED,
@@ -78,6 +88,12 @@ internal fun MqttSessionState.selectSource(
 internal interface PrinterMqttChannel : AutoCloseable {
     val state: StateFlow<MqttSessionState>
     fun connect(configuration: PrinterConfiguration, configurationRevision: Long)
+    fun resumeConnection(configuration: PrinterConfiguration, configurationRevision: Long) {
+        val current = state.value
+        if (current.configurationRevision != configurationRevision || current.phase != MqttPhase.FAILED) {
+            connect(configuration, configurationRevision)
+        }
+    }
     fun disconnect()
     fun suspendConnection()
     fun startSimulator(scenario: SimulatorScenario)
@@ -88,6 +104,9 @@ internal class PrinterMqttSession(
     private val trustFactory: () -> javax.net.ssl.TrustManagerFactory,
     private val clock: MonotonicClock = AndroidMonotonicClock,
     private val simulatorTickMillis: Long = SIMULATOR_TICK_MILLIS,
+    private val port: Int = 8883,
+    private val stageTimeoutMillis: Long = 8_000,
+    private val retryBackoff: ConnectionRetryPolicy = ConnectionRetryPolicy(),
 ) : PrinterMqttChannel {
     constructor(context: Context) : this({
         BambuTrustManager.createFactory(context.applicationContext, R.raw.bambu_lab_camera_ca)
@@ -100,19 +119,37 @@ internal class PrinterMqttSession(
     private val mutableState = MutableStateFlow(MqttSessionState())
     override val state: StateFlow<MqttSessionState> = mutableState.asStateFlow()
 
-    private var client: Mqtt3AsyncClient? = null
+    private class Attempt(val telemetryBoundary: Long) {
+        val cancelled = AtomicBoolean()
+        lateinit var client: Mqtt3AsyncClient
+        lateinit var connected: CompletableFuture<*>
+        var receivedConnAck = false
+        var pendingTelemetry: PrinterTelemetry? = null
+    }
+
+    private var attempt: Attempt? = null
+    private var draining = CompletableFuture.completedFuture<Void>(null)
+    private var connectWhenDrained: Long? = null
+    private var subscriptionTimeout: ScheduledFuture<*>? = null
     private var generation = 0L
     private var configuration: PrinterConfiguration? = null
     private var running = false
-    private var simulated = false
     private var subscribed = false
-    private var retryBackoff = RetryBackoffPolicy()
     private var retryTask: ScheduledFuture<*>? = null
     private var simulatorTask: ScheduledFuture<*>? = null
     private var freshnessTask: ScheduledFuture<*>? = null
 
     override fun connect(configuration: PrinterConfiguration, configurationRevision: Long) {
-        executor.execute { startLive(configuration, configurationRevision) }
+        safelyExecute { startLive(configuration, configurationRevision) }
+    }
+
+    override fun resumeConnection(configuration: PrinterConfiguration, configurationRevision: Long) {
+        safelyExecute {
+            val current = mutableState.value
+            if (current.configurationRevision != configurationRevision || current.phase != MqttPhase.FAILED) {
+                startLive(configuration, configurationRevision)
+            }
+        }
     }
 
     private fun startLive(nextConfiguration: PrinterConfiguration, configurationRevision: Long) {
@@ -124,9 +161,7 @@ internal class PrinterMqttSession(
         val sourceState = if (previous.configurationRevision == configurationRevision) {
             previous.selectSource(TelemetrySource.LIVE_PRINTER, nextConfiguration.serial)
         } else MqttSessionState()
-        this.configuration = nextConfiguration
         running = true
-        simulated = false
         subscribed = false
         retryBackoff.reset()
         val now = clock.nowMillis()
@@ -141,18 +176,19 @@ internal class PrinterMqttSession(
             connectionStartedAtMillis = null,
             clockMillis = now,
         )
-        if (runCatching { nextConfiguration.validated() }.isFailure) {
-            fail(currentGeneration, "Enter a valid printer address, serial and LAN access code.", terminal = true)
+        configuration = try {
+            nextConfiguration.validated()
+        } catch (_: IllegalArgumentException) {
+            fail(currentGeneration, "Enter a valid printer address, serial and LAN access code.")
             return
         }
-        connectAttempt(currentGeneration, nextConfiguration)
+        connectAfterCleanup(currentGeneration)
     }
 
     override fun disconnect() {
         safelyExecute {
             generation++
             running = false
-            simulated = false
             subscribed = false
             configuration = null
             retryBackoff.reset()
@@ -175,7 +211,6 @@ internal class PrinterMqttSession(
             generation++
             running = false
             subscribed = false
-            simulated = false
             configuration = null
             cancelScheduledWork()
             stopClient()
@@ -191,7 +226,7 @@ internal class PrinterMqttSession(
 
     /** Starts a fixture-driven source using the same JSON reducer as live reports. */
     override fun startSimulator(scenario: SimulatorScenario) {
-        executor.execute {
+        safelyExecute {
             generation++
             val currentGeneration = generation
             cancelScheduledWork()
@@ -199,13 +234,12 @@ internal class PrinterMqttSession(
             configuration = null
             running = true
             subscribed = true
-            simulated = true
             retryBackoff.reset()
             var tick = 0
             mutableState.value = scenario.snapshot(reducer, clock.nowMillis(), tick)
             if (scenario.advances) {
                 simulatorTask = executor.scheduleAtFixedRate({
-                    if (isCurrent(currentGeneration) && simulated) {
+                    if (isCurrent(currentGeneration)) {
                         mutableState.value = scenario.snapshot(reducer, clock.nowMillis(), ++tick)
                     }
                 }, simulatorTickMillis, simulatorTickMillis, TimeUnit.MILLISECONDS)
@@ -219,7 +253,6 @@ internal class PrinterMqttSession(
             generation++
             running = false
             subscribed = false
-            simulated = false
             configuration = null
             cancelScheduledWork()
             stopClient()
@@ -233,126 +266,139 @@ internal class PrinterMqttSession(
         executor.shutdown()
     }
 
-    private fun connectAttempt(
-        currentGeneration: Long,
-        attemptConfiguration: PrinterConfiguration,
-    ) {
+    private fun connectAfterCleanup(currentGeneration: Long) {
         if (!isCurrent(currentGeneration)) return
-        val attemptStartedAt = clock.nowMillis()
-        mutableState.value = mutableState.value.copy(
+        if (!draining.isDone) {
+            connectWhenDrained = currentGeneration
+            return
+        }
+        connectWhenDrained = null
+        configuration?.let(::connectAttempt)
+    }
+
+    private fun connectAttempt(config: PrinterConfiguration) {
+        val now = clock.nowMillis()
+        val previous = mutableState.value
+        // An older sample may share the same millisecond as a fast manual reconnect.
+        val boundary = maxOf(now, (previous.telemetry.observedAtMillis.values.maxOrNull() ?: -1) + 1)
+        val current = Attempt(boundary)
+        val currentGeneration = generation
+        mutableState.value = previous.copy(
             phase = if (retryBackoff.attempts == 0) MqttPhase.CONNECTING else MqttPhase.RECONNECTING,
-            diagnostic = null,
+            diagnostic = if (retryBackoff.attempts > 0) "MQTT reconnect attempt ${retryBackoff.attempts}." else null,
             retryAttempt = retryBackoff.attempts,
-            connectionStartedAtMillis = attemptStartedAt,
-            clockMillis = attemptStartedAt,
+            connectionStartedAtMillis = null,
+            clockMillis = now,
         )
-        val nextClientReference = AtomicReference<Mqtt3AsyncClient?>()
-        val nextClient = try {
-            val tls = MqttTlsPolicy.create(
-                trustFactory(),
-                attemptConfiguration.serial,
-            )
-            MqttClient.builder()
+        try {
+            val tls = MqttTlsPolicy.create(trustFactory(), config.serial)
+            current.client = MqttClient.builder()
                 .useMqttVersion3()
                 .identifier("bambutv-${UUID.randomUUID()}")
-                .serverHost(attemptConfiguration.host)
-                .serverPort(MQTT_PORT)
+                .transportConfig()
+                .serverHost(config.host)
+                .serverPort(port)
+                .socketConnectTimeout(stageTimeoutMillis, TimeUnit.MILLISECONDS)
+                .mqttConnectTimeout(stageTimeoutMillis, TimeUnit.MILLISECONDS)
                 .sslConfig()
                 .trustManagerFactory(tls.trustManagerFactory)
-                .hostnameVerifier(tls.hostnameVerifier)
+                .hostnameVerifier { host, session ->
+                    !current.cancelled.get() && tls.hostnameVerifier.verify(host, session)
+                }
+                .handshakeTimeout(stageTimeoutMillis, TimeUnit.MILLISECONDS)
                 .applySslConfig()
-                .addDisconnectedListener { disconnectContext ->
+                .applyTransportConfig()
+                .addDisconnectedListener { context ->
                     safelyExecute {
-                        val disconnectedClient = nextClientReference.get()
-                        if (disconnectedClient != null && client === disconnectedClient && isCurrent(currentGeneration)) {
-                            handleConnectionFailure(
-                                currentGeneration,
-                                attemptConfiguration,
-                                attemptStartedAt,
-                                disconnectContext.cause ?: IllegalStateException("MQTT connection was interrupted."),
-                            )
+                        if (attempt === current && current.receivedConnAck) {
+                            handleFailure(context.cause ?: ConnectionClosedException("MQTT connection was interrupted."))
                         }
                     }
                 }
                 .buildAsync()
-        } catch (_: Exception) {
-            fail(currentGeneration, "Could not initialize the validated MQTT TLS client.", terminal = true)
-            return
-        }
-        nextClientReference.set(nextClient)
-        client = nextClient
-        nextClient.connectWith()
-            .simpleAuth()
-            .username("bblp")
-            .password(attemptConfiguration.accessCode.toByteArray(StandardCharsets.UTF_8))
-            .applySimpleAuth()
-            .keepAlive(60)
-            .cleanSession(true)
-            .send()
-            .whenComplete { _, error -> safelyExecute {
-                if (!isCurrent(currentGeneration) || client !== nextClient) return@safelyExecute
-                if (error != null) {
-                    handleConnectionFailure(currentGeneration, attemptConfiguration, attemptStartedAt, error)
-                    return@safelyExecute
-                }
-                mutableState.value = mutableState.value.copy(
-                    phase = MqttPhase.SUBSCRIBING,
-                    diagnostic = null,
-                    clockMillis = clock.nowMillis(),
-                )
-                ReadOnlyReportSubscription.subscribe(nextClient, attemptConfiguration.serial) { publish ->
-                    val payload = String(publish.payloadAsBytes, StandardCharsets.UTF_8)
-                    safelyExecute {
-                        if (isCurrent(currentGeneration) && client === nextClient) {
-                            applyReport(payload, clock.nowMillis())
-                        }
-                    }
-                }.whenComplete { subAck, subscribeError -> safelyExecute {
-                    if (!isCurrent(currentGeneration) || client !== nextClient) return@safelyExecute
-                    if (subscribeError != null || subAck == null ||
-                        subAck.returnCodes != listOf(
-                            com.hivemq.client.mqtt.mqtt3.message.subscribe.suback.Mqtt3SubAckReturnCode.SUCCESS_MAXIMUM_QOS_0,
-                        )
-                    ) {
-                        handleConnectionFailure(
-                            currentGeneration,
-                            attemptConfiguration,
-                            attemptStartedAt,
-                            subscribeError ?: IllegalStateException("MQTT subscription was rejected."),
-                        )
+            current.connected = current.client.connectWith()
+                .simpleAuth()
+                .username("bblp")
+                .password(config.accessCode.toByteArray(StandardCharsets.UTF_8))
+                .applySimpleAuth()
+                .keepAlive(60)
+                .cleanSession(true)
+                .send()
+            attempt = current
+            current.connected.whenComplete { _, error ->
+                safelyExecute {
+                    if (attempt !== current) return@safelyExecute
+                    if (error != null) {
+                        handleFailure(error)
                     } else {
-                        subscribed = true
-                        retryBackoff.reset()
-                        updatePostSubscribePhase(attemptStartedAt)
-                        scheduleFreshnessCheck(currentGeneration, attemptStartedAt)
+                        current.receivedConnAck = true
+                        subscribe(current, config.serial)
                     }
-                } }
-            } }
+                }
+            }
+        } catch (_: Exception) {
+            fail(currentGeneration, "Could not initialize the validated MQTT TLS client.")
+        }
     }
 
-    private fun applyReport(payload: String, receivedAt: Long) {
+    private fun subscribe(current: Attempt, serial: String) {
+        mutableState.value = mutableState.value.copy(
+            phase = MqttPhase.SUBSCRIBING,
+            diagnostic = null,
+            clockMillis = clock.nowMillis(),
+        )
+        subscriptionTimeout = executor.schedule({
+            if (attempt === current) handleFailure(TimeoutException("MQTT subscription timed out."))
+        }, stageTimeoutMillis, TimeUnit.MILLISECONDS)
+        ReadOnlyReportSubscription.subscribe(current.client, serial) { publish ->
+            if (!publish.isRetain) {
+                val payload = String(publish.payloadAsBytes, StandardCharsets.UTF_8)
+                safelyExecute {
+                    if (attempt === current) applyReport(current, payload)
+                }
+            }
+        }.whenComplete { subAck, error ->
+            safelyExecute {
+                if (attempt !== current) return@safelyExecute
+                subscriptionTimeout?.cancel(false)
+                subscriptionTimeout = null
+                when {
+                    error != null -> handleFailure(error)
+                    subAck?.returnCodes != listOf(Mqtt3SubAckReturnCode.SUCCESS_MAXIMUM_QOS_0) ->
+                        fail(generation, "The printer rejected the MQTT report subscription.")
+                    else -> {
+                        subscribed = true
+                        current.pendingTelemetry?.let {
+                            mutableState.value = mutableState.value.copy(telemetry = it)
+                            current.pendingTelemetry = null
+                        }
+                        updatePostSubscribePhase(current.telemetryBoundary)
+                        scheduleFreshnessCheck(current)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyReport(attempt: Attempt, payload: String) {
         val current = mutableState.value
-        val reduction = reducer.reduce(current.telemetry, payload, receivedAt)
+        val receivedAt = maxOf(clock.nowMillis(), attempt.telemetryBoundary)
+        val reduction = reducer.reduce(attempt.pendingTelemetry ?: current.telemetry, payload, receivedAt)
         if (reduction.updatedFields.isEmpty()) return
+        if (!subscribed) {
+            attempt.pendingTelemetry = reduction.telemetry
+            return
+        }
         mutableState.value = current.copy(
             telemetry = reduction.telemetry,
-            phase = when {
-                simulated -> MqttPhase.SIMULATED
-                subscribed -> MqttPhase.LIVE
-                else -> MqttPhase.SUBSCRIBING
-            },
-            diagnostic = when {
-                simulated -> "SIMULATED values; deterministic fixture is updating."
-                subscribed -> null
-                else -> "Report received; waiting for successful subscription acknowledgement."
-            },
-            source = if (simulated) TelemetrySource.SIMULATOR else TelemetrySource.LIVE_PRINTER,
+            phase = MqttPhase.LIVE,
+            diagnostic = null,
             clockMillis = receivedAt,
         )
     }
 
     private fun updatePostSubscribePhase(sessionStartedAt: Long) {
-        val now = clock.nowMillis()
+        val now = maxOf(clock.nowMillis(), sessionStartedAt)
         val hasFreshField = mutableState.value.telemetry.observedAtMillis.values.any {
             it >= sessionStartedAt && now >= it && now - it <= PrinterTelemetry.FRESHNESS_WINDOW_MS
         }
@@ -369,65 +415,41 @@ internal class PrinterMqttSession(
         )
     }
 
-    private fun scheduleFreshnessCheck(currentGeneration: Long, sessionStartedAt: Long) {
-        if (freshnessTask?.isCancelled == false && freshnessTask?.isDone == false) return
+    private fun scheduleFreshnessCheck(current: Attempt) {
+        val subscribedAt = clock.nowMillis()
         freshnessTask = executor.scheduleAtFixedRate({
-            if (!isCurrent(currentGeneration) || !subscribed || simulated) return@scheduleAtFixedRate
-            val now = clock.nowMillis()
-            val current = mutableState.value
-            val hasFreshField = current.telemetry.observedAtMillis.values.any {
-                it >= sessionStartedAt && now >= it && now - it <= PrinterTelemetry.FRESHNESS_WINDOW_MS
-            }
-            mutableState.value = current.copy(
-                phase = if (hasFreshField) MqttPhase.LIVE
-                else if (current.telemetry.hasValues) MqttPhase.STALE else MqttPhase.WAITING_FOR_DATA,
-                diagnostic = if (hasFreshField || !current.telemetry.hasValues) null
-                else "Last report is stale; waiting for new telemetry.",
-                clockMillis = now,
-            )
+            if (attempt !== current) return@scheduleAtFixedRate
+            updatePostSubscribePhase(current.telemetryBoundary)
+            if (clock.nowMillis() - subscribedAt >= 15_000) retryBackoff.reset()
         }, 1, 1, TimeUnit.SECONDS)
     }
 
-    private fun handleConnectionFailure(
-        currentGeneration: Long,
-        attemptConfiguration: PrinterConfiguration,
-        sessionStartedAt: Long,
-        error: Throwable,
-    ) {
-        if (MqttFailureClassifier.isTlsFailure(error)) {
-            fail(currentGeneration, "TLS trust or printer identity validation failed. Check the serial and device certificate.", terminal = true)
-        } else if (MqttFailureClassifier.isAuthenticationFailure(error)) {
-            fail(currentGeneration, "The printer rejected the MQTT access code.", terminal = true)
-        } else {
-            retry(currentGeneration, attemptConfiguration, "MQTT connection failed; retrying automatically.")
+    private fun handleFailure(error: Throwable) {
+        val failure = MqttFailureClassifier.classify(error)
+        val delayMillis = retryBackoff.nextDelayMillis(failure.kind)
+        if (delayMillis == null) {
+            fail(generation, "${failure.diagnostic} Manual retry required.")
+            return
         }
-    }
-
-    private fun retry(
-        currentGeneration: Long,
-        attemptConfiguration: PrinterConfiguration,
-        message: String,
-    ) {
-        if (!isCurrent(currentGeneration)) return
         stopClient()
         subscribed = false
         cancelFreshnessCheck()
-        val delayMillis = retryBackoff.nextDelayMillis()
+        val currentGeneration = generation
         mutableState.value = mutableState.value.copy(
             phase = MqttPhase.RECONNECTING,
-            diagnostic = message,
+            diagnostic = "MQTT retry ${retryBackoff.attempts} in ${delayMillis / 1_000}s. ${failure.diagnostic}",
             retryAttempt = retryBackoff.attempts,
-            source = TelemetrySource.LIVE_PRINTER,
             connectionStartedAtMillis = null,
             clockMillis = clock.nowMillis(),
         )
         retryTask?.cancel(false)
         retryTask = executor.schedule({
-            if (isCurrent(currentGeneration)) connectAttempt(currentGeneration, attemptConfiguration)
+            retryTask = null
+            if (isCurrent(currentGeneration)) connectAfterCleanup(currentGeneration)
         }, delayMillis, TimeUnit.MILLISECONDS)
     }
 
-    private fun fail(currentGeneration: Long, message: String, terminal: Boolean) {
+    private fun fail(currentGeneration: Long, message: String) {
         if (!isCurrent(currentGeneration)) return
         running = false
         subscribed = false
@@ -435,19 +457,32 @@ internal class PrinterMqttSession(
         stopClient()
         cancelScheduledWork()
         mutableState.value = mutableState.value.copy(
-            phase = if (terminal) MqttPhase.FAILED else MqttPhase.RECONNECTING,
+            phase = MqttPhase.FAILED,
             diagnostic = message,
             retryAttempt = retryBackoff.attempts,
-            source = if (simulated) TelemetrySource.SIMULATOR else mutableState.value.source,
             connectionStartedAtMillis = null,
             clockMillis = clock.nowMillis(),
         )
     }
 
     private fun stopClient() {
-        val oldClient = client
-        client = null
-        if (oldClient != null) runCatching { oldClient.disconnect() }
+        subscriptionTimeout?.cancel(false)
+        subscriptionTimeout = null
+        val previous = attempt ?: return
+        attempt = null
+        previous.cancelled.set(true)
+        previous.pendingTelemetry = null
+        // HiveMQ's public disconnect works after CONNACK. Keep its bounded connect future
+        // alive for cleanup and wait for any late connection to close before replacement.
+        draining = previous.connected.handle { _, failure ->
+            if (failure == null) previous.client.disconnect() else CompletableFuture.completedFuture<Void>(null)
+        }.thenCompose { it }
+        val cleanup = draining
+        cleanup.whenComplete { _, _ ->
+            safelyExecute {
+                if (draining === cleanup) connectWhenDrained?.let(::connectAfterCleanup)
+            }
+        }
     }
 
     private fun cancelFreshnessCheck() {
@@ -456,6 +491,7 @@ internal class PrinterMqttSession(
     }
 
     private fun cancelScheduledWork() {
+        connectWhenDrained = null
         retryTask?.cancel(false)
         retryTask = null
         simulatorTask?.cancel(false)
@@ -469,22 +505,32 @@ internal class PrinterMqttSession(
         if (executor.isShutdown) return
         runCatching { executor.execute(block) }
     }
-
-    private companion object {
-        const val MQTT_PORT = 8883
-    }
 }
 
 internal object MqttFailureClassifier {
-    fun isTlsFailure(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(8)
-        .any { it is SSLException || it is java.security.cert.CertificateException }
-
-    fun isAuthenticationFailure(error: Throwable): Boolean = generateSequence(error) { it.cause }
-        .take(8)
-        .filterIsInstance<Mqtt3ConnAckException>()
-        .map { it.mqttMessage.returnCode }
-        .any {
-            it == Mqtt3ConnAckReturnCode.BAD_USER_NAME_OR_PASSWORD ||
-                it == Mqtt3ConnAckReturnCode.NOT_AUTHORIZED
+    fun classify(error: Throwable): ConnectionFailure {
+        val causes = error.causeChain()
+        val connAck = causes.filterIsInstance<Mqtt3ConnAckException>().firstOrNull()?.mqttMessage?.returnCode
+        return when {
+            causes.containsTrustFailure() || causes.any {
+                it is SSLHandshakeException && it.message == "Hostname verification failed"
+            } -> ConnectionFailure(FailureKind.TERMINAL, "MQTT TLS rejected the printer certificate or serial.")
+            connAck in listOf(Mqtt3ConnAckReturnCode.BAD_USER_NAME_OR_PASSWORD, Mqtt3ConnAckReturnCode.NOT_AUTHORIZED) ->
+                ConnectionFailure(FailureKind.TERMINAL, "The printer rejected the MQTT access code.")
+            connAck in listOf(Mqtt3ConnAckReturnCode.UNSUPPORTED_PROTOCOL_VERSION, Mqtt3ConnAckReturnCode.IDENTIFIER_REJECTED) ->
+                ConnectionFailure(FailureKind.TERMINAL, "The printer rejected the MQTT protocol or client identifier.")
+            causes.any { it is Mqtt3SubAckException } ->
+                ConnectionFailure(FailureKind.TERMINAL, "The printer rejected the MQTT report subscription.")
+            connAck == Mqtt3ConnAckReturnCode.SERVER_UNAVAILABLE || causes.containsTransportFailure() || causes.any {
+                it is ConnectionClosedException ||
+                    it.javaClass.name == "io.netty.handler.ssl.SslHandshakeTimeoutException" ||
+                    it is IOException && it.message in listOf(
+                        "Timeout while waiting for CONNACK",
+                        "Timeout while writing PINGREQ",
+                        "Timeout while waiting for PINGRESP",
+                    )
+            } -> ConnectionFailure(FailureKind.TRANSIENT, "MQTT connection interrupted or timed out.")
+            else -> ConnectionFailure(FailureKind.UNCLASSIFIED, "MQTT connection failed.")
         }
+    }
 }

@@ -1,8 +1,34 @@
 # Printer session lifecycle and architecture
 
-**Status:** Implemented and verified on 2026-12-22 for unit tests, debug build, and the API 34 ARM64 Android TV emulator's simulator/lifecycle paths. Live camera/MQTT was not revalidated during this stage; see the verification record below.
+**Status:** Foreground session ownership, secure persistent setup and independent reconnection are implemented. The recovery verification below records the current automated and emulator results.
 
-## Implementation and verification record
+## Connection recovery
+
+Both foreground channels retry confirmed transient connection failures independently with delays of 1, 2, 4, 8, 16 and up to 30 seconds. An unclassified failure has a two-retry budget per recovery cycle. Confirmed security, configuration and protocol or media incompatibility failures stop automatic attempts. Diagnostics use fixed summaries and show a retry number and the scheduled delay when useful.
+
+Camera TCP connect and TLS handshake are bounded at eight seconds each. The watchdog allows 20 seconds to reach playback readiness and a separate 20 seconds for video output once ready with a surface. After the last frame, a three-second gap removes the live label, and a 12-second stall reconnects. Twelve seconds of continuous post-startup buffering also triggers recovery. Media3 errors, unexpected idle and end-of-stream can trigger earlier recovery. Fifteen seconds of advancing video resets camera backoff.
+
+The camera uses Media3's first-frame callback and samples its rendered-output decoder counter once per second. The surface reports availability so a surface replacement gets a fresh first-frame allowance and a deliberate detachment pauses frame checks. Startup and buffering checks can still act without a surface. A rendered-output counter shows that the decoder submitted frames. It cannot prove the television displayed them or detect a source that keeps sending identical images. A player that drops all frames or exposes no advancing output also cannot be marked live. See [Media3 decoder counters](https://developer.android.com/reference/androidx/media3/exoplayer/DecoderCounters).
+
+The owner retains one desired state per channel. Manual retry invalidates pending work before opening a replacement. Explicit stop, configuration changes and simulation invalidate previous attempts. Background suspension removes retries and watchdog work, releases the camera player and its sockets, and disconnects MQTT. A pending MQTT handshake or CONNACK can still drain within its phase deadline, with callbacks gated and replacement deferred. Foreground return starts only channels still desired and eligible for automatic recovery. Confirmed terminal failures and exhausted retry budgets survive suspension. See the [MQTT transport policy](mqtt-integration.md#client-and-connection).
+
+### Recovery verification
+
+- The Windows ARM64 wrapper ran `:app:testDebugUnitTest` and `:app:assembleDebug` successfully with 74 unit tests. Coverage includes camera startup and stall timing, stable frame progress and surface transitions, MQTT certificate and authentication classification, missed SUBACK and transport recovery, a quiet broker, same-tick freshness boundaries, and cleanup during manual disconnect, suspension, configuration replacement and simulator activation.
+- The API 34 ARM64 Android TV emulator ran the simulator and D-pad navigation scenarios in an isolated Android user profile. With both loopback ports closed, the debug APK retried both channels. The regression checked nonoverlapping Media3 player lifetimes, navigation between views, background cancellation and foreground restart, and explicit disconnect during retry.
+- The recovery run also verified saved setup after relaunch, masked editing, simulator isolation, reconnection with the saved configuration, and confirmed deletion of the synthetic configuration. Inspected playback diagnostics contained no fixture credentials or credential-bearing URLs.
+- A localhost TLS fixture presented an untrusted synthetic certificate to one emulator channel at a time through ADB reverse. The fixture observed two rejected TLS connections in total, one per channel. Each terminal channel stopped retrying while the other channel continued its loopback retries.
+- A decoded RTSPS stream was unavailable as a controlled fixture. Successful decoded playback after an actual interruption and combined live recovery remain open.
+
+### Real-printer and physical-TV checklist
+
+1. On the X2D and TCL 55C8L, verify both channels become live. Record time to first frame, resolution and firmware. Navigate between the dashboard, camera and diagnostics several times and check that video returns without a reconnect.
+2. With the setup unchanged, briefly interrupt the TV's network and restore it. Check that the last image is labeled during the stall and that both channels recover without input. Verify that only fields refreshed by the new session become live.
+3. During a retry, disconnect one channel in diagnostics. Confirm the other remains live or continues recovery. Retry the stopped channel manually. Repeat with the channels reversed.
+4. Press Home and return during both healthy playback and a pending retry. Confirm that only desired channels resume. Try an intentionally incorrect LAN access code in the app and restore the correct code after confirming automatic attempts stop.
+5. Monitor a long print without changing printer settings. Record unsolicited reconnects, prolonged buffering, delayed telemetry and any D-pad issues.
+
+## Prior implementation and verification record
 
 - `PrinterSessionCoordinator` is retained in an Activity-scoped ViewModel across configuration recreation. `MainActivity.onStart/onStop` controls foreground session lifetime. A process recreation creates a fresh owner and loads the saved printer asynchronously.
 - The coordinator keeps an immutable, in-memory printer configuration, source mode, and desired state for each channel. Changing printer identity stops both old channels before applying the new configuration. Camera retry is disabled in simulator mode so synthetic telemetry cannot be paired with a real camera.
@@ -13,7 +39,7 @@
 - Terminal MQTT trust/identity/authentication failures and camera failures survive background suspension and are not automatically retried on foreground return. Transient MQTT retry and healthy desired sessions resume; failed channels expose a manual retry.
 - TLS gate tests use the shared production `MqttTlsPolicy`, synthetic local certificates and an observable local endpoint. They assert client rejection and no MQTT CONNECT packet independently on each of two attempts for untrusted CA, wrong identity and mismatching SAN cases. Positive trusted identity and report-only QoS 0 SUBACK controls pass.
 - `:app:testDebugUnitTest :app:assembleDebug` passed using the Windows ARM64 Gradle wrapper; 38 unit tests passed.
-- The app installed and launched on the attached `sdk_google_atv64_arm64` Android TV emulator (API 34, `arm64-v8a`, 1280×720). D-pad navigation reached and started the simulator. The screen showed visibly synthetic changing values, preserved the `SIMULATED (stopped)` label after stop, and cleared synthetic values when switching to an empty live configuration. Background/foreground resumed the desired simulator and did not restart it after explicit stop. The resumed app had one process and no fatal exception appeared in the inspected logcat.
+- The app installed and launched on the attached `sdk_google_atv64_arm64` Android TV emulator (API 34, `arm64-v8a`, 1280Ä‚—720). D-pad navigation reached and started the simulator. The screen showed visibly synthetic changing values, preserved the `SIMULATED (stopped)` label after stop, and cleared synthetic values when switching to an empty live configuration. Background/foreground resumed the desired simulator and did not restart it after explicit stop. The resumed app had one process and no fatal exception appeared in the inspected logcat.
 - Coordinator unit tests cover MQTT-only and camera-only failures, independent retry, printer identity changes, repeated foreground transitions and final disposal. The emulator stage did not exercise a live network interruption or live camera/MQTT failure isolation because no printer host, serial or access code was entered. The prior user-confirmed joint live run remains recorded in [connectivity findings](connectivity-findings.md); it was not repeated here.
 - Physical TV and live printer verification remain open for the persistence milestone.
 

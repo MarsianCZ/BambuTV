@@ -34,6 +34,8 @@ The three screens share one foreground-owned printer session. The dashboard disp
 
 The LAN access code is encrypted with Android Keystore-backed AES-GCM. DataStore holds the address, serial and encrypted code in app-private storage excluded from backup. Starting simulation disconnects the live printer. After stopping simulation, choose **Connect saved printer** to resume live monitoring. See the [session lifecycle record](docs/session-lifecycle.md) for verification and outstanding device work.
 
+Temporary MQTT and camera failures recover independently while BambuTV is in the foreground. Setup & diagnostics shows retry status and keeps a separate retry and disconnect action for each channel. MQTT can remain connected while its telemetry is stale. The camera labels interrupted imagery as the last frame and discards it when reconnecting. Confirmed security, configuration and compatibility failures require action in setup. See the [recovery policy and real-printer checklist](docs/session-lifecycle.md#connection-recovery).
+
 ## Android app build and install
 
 The app uses Kotlin, Jetpack Compose for TV, and AndroidX Media3. The included Gradle Wrapper builds on Windows ARM64 using Android Studio's bundled JBR and a locally installed Android SDK. No machine-specific SDK path is committed.
@@ -66,6 +68,8 @@ With the debug app installed, run the remote-navigation regression on a dedicate
 ```powershell
 .\Tools\tests\test_tv_navigation.ps1 -Serial emulator-5554
 ```
+
+Use `-RecoveryOnly` to skip the extended simulator scenarios. With an untrusted TLS fixture listening on a host loopback port, pass `-UntrustedTlsPort <port>` to verify that each channel stops on certificate rejection while the other continues retrying.
 
 ## License
 

@@ -10,7 +10,11 @@ The app uses HiveMQ MQTT Client 1.4.2 over MQTT 3.1.1 and kotlinx.serialization 
 
 The app subscribes only to `device/{serial}/report` at QoS 0. `ReadOnlyReportSubscription` is the only MQTT operation exposed by the app integration; there is no publish call, full-state request, or printer control. The UI reports the subscription as active only after a successful SUBACK.
 
-Reconnect delay grows through 1, 2, 4, 8, 16, and 30 seconds and resets after successful subscription. TLS trust or identity failures and MQTT authentication refusals stop retrying until explicit retry. The session retains exactly one cancellable freshness task after SUBACK; disconnect, source switch, failure, suspension and close cancel freshness, retry and simulator work. Each reconnect attempt establishes a new monotonic freshness boundary.
+TCP connect, TLS handshake, CONNACK and SUBACK each have an eight-second timeout. Successful SUBACK gates report publication to app state. A non-retained report received around that callback is merged provisionally and becomes visible only after a successful acknowledgement. Reports flagged as broker-retained cannot establish freshness.
+
+Known transport failures use delays of 1, 2, 4, 8, 16 and up to 30 seconds while the channel is desired and foregrounded. Backoff resets after 15 seconds of an acknowledged subscription. Invalid configuration, confirmed certificate or identity rejection, refused credentials, unsupported MQTT version and rejected subscriptions require manual retry or a configuration change. Generic SSL errors without a confirmed cause get at most two retries. The MQTT keepalive supervises transport while a healthy but quiet broker remains subscribed. A connected session with no fresh fields shows waiting or stale telemetry and keeps listening.
+
+The session keeps at most one reconnect timer, one SUBACK deadline and one freshness timer. Attempt identity and configuration generation gate callbacks. On cancellation, an established connection disconnects and no further reports or retries can affect app state. HiveMQ's public API cannot abort a socket already waiting for CONNACK. The obsolete attempt can finish its bounded current phase and is disconnected if it succeeds. A cancelled TLS verifier refuses to advance to MQTT CONNECT when cancellation reaches it first. Replacement waits for this cleanup. Each reconnect establishes a freshness boundary strictly after the prior samples, including attempts in the same clock tick.
 
 ## TLS and printer identity
 
@@ -31,6 +35,8 @@ Each mapped field has its own observation time. After reconnect, retained values
 HMS and the primary print error are separate report channels. A valid empty HMS array or zero print error clears its channel. Missing data, stale data and confirmed empty reports have separate presentations. The dashboard and camera use only fresh conditions for alerts. The synthetic source uses the same JSON reducer and schedules updates for printing, partial reports, job transitions and alert clearing. Simulator values remain labeled after stop, and source changes clear the old snapshot.
 
 ## Verification record
+
+- The recovery update passed the 74-test Gradle suite. The production session recovered from a dropped connection and from a missing SUBACK on a synthetic TLS broker. Tests also covered ignoring retained packets, staying subscribed with stale data, and closing a late CONNACK after suspension or source replacement. See the [recovery verification](session-lifecycle.md#recovery-verification).
 
 - The extended telemetry update passed 66 Gradle unit tests and assembled the debug APK. The 720p TV emulator exercised alert visibility, health clearing and freshness, operational diagnostics, and simulator job transitions. See the [extended telemetry verification record](extended-telemetry.md#verification).
 - `:app:testDebugUnitTest :app:assembleDebug` passed on the Windows ARM64 development host after the lifecycle changes. The suite contains 38 tests covering camera endpoint and playback states, shared certificate identity rules, source provenance, parsing and partial telemetry merges, per-field freshness, coordinator lifecycle/retry, and controlled HiveMQ TLS/CONNECT/SUBACK behavior.

@@ -156,14 +156,9 @@ internal class PrinterSessionCoordinator(
         val current = mutableState.value
         mutableState.value = current.copy(foreground = true)
         val config = configuration
-        val mqttState = mqtt.state.value
-        val mqttRequiresManualRetry = mqttState.configurationRevision == current.configurationRevision &&
-            mqttState.phase == MqttPhase.FAILED
         if (current.mqttDesired) {
             if (current.sourceMode == TelemetrySourceMode.SIMULATED) mqtt.startSimulator(current.simulatorScenario)
-            else if (config != null && !mqttRequiresManualRetry) {
-                mqtt.connect(config, current.configurationRevision)
-            }
+            else if (config != null) mqtt.resumeConnection(config, current.configurationRevision)
         } else {
             mqtt.disconnect()
         }
@@ -175,7 +170,7 @@ internal class PrinterSessionCoordinator(
     }
 
     private fun cameraRequiresManualRetry(): Boolean =
-        camera.state.value.phase in setOf(CameraPhase.FAILED, CameraPhase.INTERRUPTED)
+        camera.state.value.phase == CameraPhase.FAILED
 
     fun onBackground() {
         if (closed || !mutableState.value.foreground) return

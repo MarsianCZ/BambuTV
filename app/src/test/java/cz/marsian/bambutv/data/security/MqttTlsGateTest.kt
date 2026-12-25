@@ -10,8 +10,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import cz.marsian.bambutv.data.printer.MqttFailureClassifier
 import cz.marsian.bambutv.data.printer.MqttTlsPolicy
+import cz.marsian.bambutv.data.session.FailureKind
 import cz.marsian.bambutv.data.printer.ReadOnlyReportSubscription
+import cz.marsian.bambutv.data.configuration.PrinterConfiguration
+import cz.marsian.bambutv.data.printer.MqttPhase
+import cz.marsian.bambutv.data.printer.PrinterMqttSession
+import cz.marsian.bambutv.data.printer.PrinterTelemetry
+import cz.marsian.bambutv.data.printer.SimulatorScenario
+import cz.marsian.bambutv.data.session.ConnectionRetryPolicy
+import cz.marsian.bambutv.data.session.MonotonicClock
+import cz.marsian.bambutv.data.session.RetryBackoffPolicy
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLHandshakeException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -92,7 +110,213 @@ class MqttTlsGateTest {
     fun authenticationRefusalIsClassifiedAsTerminalAfterConnect() {
         val result = attempt("cn-only", "cn-only", "TVTEST123", refusedConnAckCode = 4)
         assertTrue(result.observations.single().mqttConnectSeen)
-        assertTrue(MqttFailureClassifier.isAuthenticationFailure(requireNotNull(result.clientFailure)))
+        assertEquals(FailureKind.TERMINAL, MqttFailureClassifier.classify(requireNotNull(result.clientFailure)).kind)
+    }
+
+    @Test
+    fun lostSubAckRetriesAndSilentConnectionBecomesStaleWithoutReconnecting() = runBlocking {
+        val clock = AtomicLong(100)
+        val firstClosed = CountDownLatch(1)
+        val allowSubAck = CountDownLatch(1)
+        val secondSubscribed = CountDownLatch(1)
+        val secondClosed = CountDownLatch(1)
+        val endpointExecutor = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+        loopbackServer("cn-only").use { server ->
+            val endpoint = endpointExecutor.submit {
+                acceptSubscription(server) { socket, _ ->
+                    sendReport(socket, "{\"print\":{\"mc_percent\":10}}")
+                    // Leaving SUBACK pending should never expose this report, and should close the socket.
+                    assertEquals(0xE0, readPacket(socket.inputStream)?.first)
+                    firstClosed.countDown()
+                }
+                acceptSubscription(server) { socket, subscription ->
+                    sendReport(socket, "{\"print\":{\"mc_percent\":20}}")
+                    secondSubscribed.countDown()
+                    check(allowSubAck.await(4, TimeUnit.SECONDS))
+                    sendSubAck(socket, subscription)
+                    sendReport(socket, "{\"print\":{\"bed_temper\":40}}", retained = true)
+                    sendReport(socket, "{\"print\":{\"mc_percent\":60}}")
+                    assertEquals(0xE0, readPacket(socket.inputStream)?.first)
+                    secondClosed.countDown()
+                }
+            }
+            PrinterMqttSession(
+                trustFactory = { trustManagerFactory("cn-only") },
+                clock = MonotonicClock(clock::get),
+                port = server.localPort,
+                stageTimeoutMillis = 1_500,
+                retryBackoff = ConnectionRetryPolicy(RetryBackoffPolicy(listOf(50))),
+            ).use { session ->
+                session.connect(config, 1)
+                check(firstClosed.await(5, TimeUnit.SECONDS))
+                check(secondSubscribed.await(4, TimeUnit.SECONDS))
+                assertEquals(MqttPhase.SUBSCRIBING, session.state.value.phase)
+                assertFalse(session.state.value.telemetry.hasValues)
+                allowSubAck.countDown()
+                val live = withTimeout(3_000) {
+                    session.state.first { it.phase == MqttPhase.LIVE && it.telemetry.job.progressPercent == 60 }
+                }
+                assertTrue(live.isFieldLive(PrinterTelemetry.PROGRESS))
+                assertNull(live.telemetry.temperatures.bedTemperatureC)
+                clock.addAndGet(PrinterTelemetry.FRESHNESS_WINDOW_MS + 1)
+                val stale = withTimeout(3_000) { session.state.first { it.phase == MqttPhase.STALE } }
+                assertEquals(60, stale.telemetry.job.progressPercent)
+                assertFalse(stale.isFieldLive(PrinterTelemetry.PROGRESS))
+                assertEquals(1L, secondClosed.count)
+                session.disconnect()
+                check(secondClosed.await(3, TimeUnit.SECONDS))
+                endpoint.get(2, TimeUnit.SECONDS)
+            }
+        }
+        endpointExecutor.shutdownNow()
+        Unit
+    }
+
+    @Test
+    fun reconnectRefreshesOnlyFieldsObservedInTheNewAttemptEvenAtTheSameClockTick() = runBlocking {
+        val disconnectFirst = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+        loopbackServer("cn-only").use { server ->
+            val endpoint = executor.submit {
+                acceptSubscription(server) { socket, subscription ->
+                    sendSubAck(socket, subscription)
+                    sendReport(socket, "{\"print\":{\"mc_percent\":30,\"bed_temper\":55}}")
+                    check(disconnectFirst.await(3, TimeUnit.SECONDS))
+                }
+                acceptSubscription(server) { socket, subscription ->
+                    sendSubAck(socket, subscription)
+                    sendReport(socket, "{\"print\":{\"mc_percent\":40}}")
+                    assertEquals(0xE0, readPacket(socket.inputStream)?.first)
+                }
+            }
+            PrinterMqttSession(
+                trustFactory = { trustManagerFactory("cn-only") },
+                clock = MonotonicClock { 100 },
+                port = server.localPort,
+                retryBackoff = ConnectionRetryPolicy(RetryBackoffPolicy(listOf(50))),
+            ).use { session ->
+                session.connect(config, 1)
+                val first = withTimeout(3_000) {
+                    session.state.first { it.phase == MqttPhase.LIVE && it.isFieldLive(PrinterTelemetry.BED) }
+                }
+                assertEquals(30, first.telemetry.job.progressPercent)
+                disconnectFirst.countDown()
+                val next = withTimeout(3_000) {
+                    session.state.first { it.phase == MqttPhase.LIVE && it.telemetry.job.progressPercent == 40 }
+                }
+                assertEquals(55.0, next.telemetry.temperatures.bedTemperatureC)
+                assertFalse(next.isFieldLive(PrinterTelemetry.BED))
+                assertTrue(next.isFieldLive(PrinterTelemetry.PROGRESS))
+                session.disconnect()
+                endpoint.get(2, TimeUnit.SECONDS)
+            }
+        }
+        executor.shutdownNow()
+        Unit
+    }
+
+    @Test
+    fun retryAndSourceChangesDuringConnAckWaitCannotOverlapOldSocket() = runBlocking {
+        val firstConnect = CountDownLatch(1)
+        val allowConnAck = CountDownLatch(1)
+        val firstClosed = CountDownLatch(1)
+        val endpointExecutor = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+        loopbackServer("cn-only").use { server ->
+            val endpoint = endpointExecutor.submit {
+                (server.accept() as SSLSocket).use { socket ->
+                    socket.soTimeout = ENDPOINT_TIMEOUT_MS
+                    assertEquals(MQTT_CONNECT_FIXED_HEADER, readPacket(socket.inputStream)?.first)
+                    firstConnect.countDown()
+                    check(allowConnAck.await(3, TimeUnit.SECONDS))
+                    socket.outputStream.write(byteArrayOf(0x20, 0x02, 0x00, 0x00))
+                    assertEquals(0xE0, readPacket(socket.inputStream)?.first)
+                    firstClosed.countDown()
+                }
+                server.soTimeout = 400
+                assertTrue(runCatching { server.accept().close() }.exceptionOrNull() is SocketTimeoutException)
+            }
+            PrinterMqttSession(
+                trustFactory = { trustManagerFactory("cn-only") },
+                clock = MonotonicClock { 100 },
+                port = server.localPort,
+                stageTimeoutMillis = 1_500,
+            ).use { session ->
+                session.connect(config, 1)
+                check(firstConnect.await(3, TimeUnit.SECONDS))
+                session.suspendConnection()
+                session.resumeConnection(config, 1)
+                session.connect(config.copy(accessCode = "second-fixture"), 2)
+                session.disconnect()
+                session.startSimulator(SimulatorScenario.IDLE)
+                withTimeout(3_000) { session.state.first { it.phase == MqttPhase.SIMULATED } }
+                allowConnAck.countDown()
+                check(firstClosed.await(3, TimeUnit.SECONDS))
+                endpoint.get(2, TimeUnit.SECONDS)
+                assertEquals(MqttPhase.SIMULATED, session.state.value.phase)
+            }
+        }
+        endpointExecutor.shutdownNow()
+        Unit
+    }
+
+    @Test
+    fun explicitDisconnectCancelsPendingMqttRetry() = runBlocking {
+        val executor = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+        loopbackServer("cn-only").use { server ->
+            val endpoint = executor.submit {
+                acceptSubscription(server) { _, _ -> Unit }
+                server.soTimeout = 800
+                assertTrue(runCatching { server.accept().close() }.exceptionOrNull() is SocketTimeoutException)
+            }
+            PrinterMqttSession(
+                trustFactory = { trustManagerFactory("cn-only") },
+                clock = MonotonicClock { 100 },
+                port = server.localPort,
+                retryBackoff = ConnectionRetryPolicy(RetryBackoffPolicy(listOf(500))),
+            ).use { session ->
+                session.connect(config, 1)
+                withTimeout(4_000) { session.state.first { it.phase == MqttPhase.RECONNECTING } }
+                session.disconnect()
+                withTimeout(2_000) { session.state.first { it.phase == MqttPhase.DISCONNECTED } }
+                endpoint.get(3, TimeUnit.SECONDS)
+                assertEquals(MqttPhase.DISCONNECTED, session.state.value.phase)
+            }
+        }
+        executor.shutdownNow()
+        Unit
+    }
+
+    @Test
+    fun tlsTransportFailuresAreDistinctFromCertificateRejections() {
+        val reset = SSLHandshakeException("TLS transport failed").apply { initCause(SocketException("reset")) }
+        assertEquals(FailureKind.TRANSIENT, MqttFailureClassifier.classify(reset).kind)
+        assertEquals(FailureKind.UNCLASSIFIED, MqttFailureClassifier.classify(SSLException("ambiguous TLS failure")).kind)
+    }
+
+    private val config = PrinterConfiguration("127.0.0.1", "TVTEST123", "test-code")
+
+    private fun acceptSubscription(server: SSLServerSocket, block: (SSLSocket, ByteArray) -> Unit) {
+        (server.accept() as SSLSocket).use { socket ->
+            socket.soTimeout = ENDPOINT_TIMEOUT_MS
+            assertEquals(MQTT_CONNECT_FIXED_HEADER, readPacket(socket.inputStream)?.first)
+            socket.outputStream.write(byteArrayOf(0x20, 0x02, 0x00, 0x00))
+            val (header, body) = requireNotNull(readPacket(socket.inputStream))
+            assertEquals(MQTT_SUBSCRIBE_FIXED_HEADER, header)
+            block(socket, body)
+        }
+    }
+
+    private fun sendSubAck(socket: SSLSocket, subscription: ByteArray) {
+        socket.outputStream.write(byteArrayOf(0x90.toByte(), 0x03, subscription[0], subscription[1], 0x00))
+    }
+
+    private fun sendReport(socket: SSLSocket, json: String, retained: Boolean = false) {
+        val topic = "device/TVTEST123/report".toByteArray(StandardCharsets.UTF_8)
+        val payload = json.toByteArray(StandardCharsets.UTF_8)
+        val header = if (retained) 0x31 else 0x30
+        val packet = byteArrayOf(header.toByte(), (2 + topic.size + payload.size).toByte(), 0, topic.size.toByte())
+        socket.outputStream.write(packet + topic + payload)
+        socket.outputStream.flush()
     }
 
     private fun assertRejectedBeforeConnectOnEveryAttempt(
@@ -106,7 +330,7 @@ class MqttTlsGateTest {
         assertEquals(2, result.observations.size)
         assertTrue("Each client attempt must fail TLS or peer identity validation", result.clientFailures.size == 2)
         result.clientFailures.forEach { failure ->
-            assertTrue("Unexpected endpoint/client infrastructure failure: $failure", isTlsRejection(failure))
+            assertEquals(FailureKind.TERMINAL, MqttFailureClassifier.classify(failure).kind)
         }
         result.observations.forEach { observation ->
             assertEquals(expectedHandshakeCompleted, observation.tlsHandshakeCompleted)
@@ -139,15 +363,7 @@ class MqttTlsGateTest {
         refusedConnAckCode: Int? = null,
         connectionCount: Int = 1,
     ): AttemptResult {
-        val serverStore = loadStore(serverFixture)
-        val serverContext = SSLContext.getInstance("TLS").apply {
-            val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-                init(serverStore, TEST_PASSWORD.toCharArray())
-            }
-            init(keyManagers.keyManagers, null, SecureRandom())
-        }
-        val server = serverContext.serverSocketFactory.createServerSocket(0) as SSLServerSocket
-        server.soTimeout = ENDPOINT_TIMEOUT_MS
+        val server = loopbackServer(serverFixture)
         val endpointExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "bambutv-test-tls-endpoint").apply { isDaemon = true }
         }
@@ -204,7 +420,7 @@ class MqttTlsGateTest {
                 client = MqttClient.builder()
                     .useMqttVersion3()
                     .identifier("synthetic-test-${UUID.randomUUID()}")
-                    .serverHost("localhost")
+                    .serverHost(InetAddress.getLoopbackAddress())
                     .serverPort(server.localPort)
                     .sslConfig()
                     .trustManagerFactory(tls.trustManagerFactory)
@@ -234,9 +450,16 @@ class MqttTlsGateTest {
         }
     }
 
-    private fun isTlsRejection(error: Throwable): Boolean = generateSequence(error) { it.cause }
-        .take(8)
-        .any { it is SSLException || it is java.security.cert.CertificateException }
+    private fun loopbackServer(fixture: String): SSLServerSocket {
+        val serverContext = SSLContext.getInstance("TLS").apply {
+            val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+                init(loadStore(fixture), TEST_PASSWORD.toCharArray())
+            }
+            init(keyManagers.keyManagers, null, SecureRandom())
+        }
+        return (serverContext.serverSocketFactory.createServerSocket(0, 10, InetAddress.getLoopbackAddress())
+            as SSLServerSocket).apply { soTimeout = ENDPOINT_TIMEOUT_MS }
+    }
 
     private fun trustManagerFactory(fixture: String): TrustManagerFactory {
         val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {

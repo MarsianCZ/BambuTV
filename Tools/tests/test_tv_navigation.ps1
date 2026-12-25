@@ -2,7 +2,10 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('^emulator-\d+$')]
     [string] $Serial,
-    [string] $Adb = "$env:LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe"
+    [string] $Adb = "$env:LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe",
+    [ValidateRange(1, 65535)]
+    [int] $UntrustedTlsPort,
+    [switch] $RecoveryOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,8 +52,8 @@ function Read-Progress($screen) {
 }
 
 function Restart-ToSetup {
-    Invoke-TvAdb shell am force-stop $app
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     Assert-Focus (Read-Screen) 'Full-screen camera'
     Send-RemoteKey DPAD_RIGHT DPAD_CENTER
 }
@@ -63,6 +66,48 @@ function Move-To([string] $Label, [string] $Direction = 'DPAD_DOWN') {
         Send-RemoteKey $Direction
     }
     Assert-Focus (Read-Screen) $Label
+}
+
+function Assert-PlayerCleanup([string] $AppProcess, [int] $MinimumAttempts, [switch] $AllowActive) {
+    $playerLog = Invoke-TvAdb logcat -d "--pid=$AppProcess" -s ExoPlayerImpl:I '*:S'
+    $active = 0
+    $attempts = 0
+    foreach ($line in $playerLog) {
+        if ($line -match 'ExoPlayerImpl: Init ') {
+            $active++
+            $attempts++
+        }
+        if ($line -match 'ExoPlayerImpl: Release ') { $active-- }
+        if ($active -lt 0 -or $active -gt 1) { throw 'Media3 player lifetimes overlapped.' }
+    }
+    if ($attempts -lt $MinimumAttempts -or ($active -ne 0 -and -not $AllowActive)) {
+        throw "Expected $MinimumAttempts or more released players. Saw $attempts attempts and $active active."
+    }
+    $attempts
+}
+
+function Test-TerminalChannel([int] $DevicePort, [string] $TerminalLabel, [string] $OtherLabel) {
+    Invoke-TvAdb reverse --no-rebind "tcp:$DevicePort" "tcp:$UntrustedTlsPort" | Out-Null
+    try {
+        Move-To 'Connect saved printer'
+        Send-RemoteKey DPAD_CENTER
+        $screen = Read-Screen
+        Assert-Text $screen $TerminalLabel
+        Assert-Text $screen $OtherLabel
+        $process = (Invoke-TvAdb shell pidof $app).Trim()
+        $before = if ($DevicePort -eq 322) { Assert-PlayerCleanup $process -MinimumAttempts 1 }
+        Start-Sleep -Seconds 5
+        $screen = Read-Screen
+        Assert-Text $screen $TerminalLabel
+        Assert-Text $screen $OtherLabel
+        if ($DevicePort -eq 322 -and (Assert-PlayerCleanup $process -MinimumAttempts $before) -ne $before) {
+            throw 'The terminal camera failure allowed another player attempt.'
+        }
+        Move-To 'Disconnect all'
+        Send-RemoteKey DPAD_CENTER
+    } finally {
+        Invoke-TvAdb reverse --remove "tcp:$DevicePort" | Out-Null
+    }
 }
 
 function Assert-TelemetryDetails([string[]] $Expected) {
@@ -85,13 +130,16 @@ function Assert-TelemetryDetails([string[]] $Expected) {
     Send-RemoteKey DPAD_LEFT DPAD_DOWN DPAD_RIGHT
 }
 
-try {
-    Invoke-TvAdb shell am force-stop $app
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+function Test-SimulatorNavigation {
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     $screen = Read-Screen
     Assert-Focus $screen 'Full-screen camera'
-
-    Send-RemoteKey DPAD_RIGHT DPAD_RIGHT DPAD_CENTER
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+    Assert-Text (Read-Screen) 'IP address or hostname'
+    Send-RemoteKey BACK
+    Assert-Focus (Read-Screen) 'Setup & diagnostics'
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
     Start-Sleep -Seconds 7
     $screen = Read-Screen
     Assert-Text $screen "SIMULATED $([char]0xB7) Printing"
@@ -128,7 +176,7 @@ try {
     if ((Read-Progress $screen) -lt $beforeNavigation) { throw 'Navigation restarted the simulator.' }
 
     Send-RemoteKey HOME
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     $screen = Read-Screen
     Assert-Text $screen "SIMULATED $([char]0xB7) Printing"
     $null = Read-Progress $screen
@@ -144,14 +192,14 @@ try {
     Send-RemoteKey DPAD_CENTER
     Assert-Text (Read-Screen) "SIMULATED $([char]0xB7) Stopped"
     Send-RemoteKey HOME
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     $screen = Read-Screen
     Assert-Text $screen "SIMULATED $([char]0xB7) Stopped"
     Assert-Text $screen 'Synthetic camera preview' -Absent
     Write-Output 'TV navigation, focus restoration, overlay, simulator continuity and explicit stop passed.'
 
-    Invoke-TvAdb shell am force-stop $app
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     Assert-Focus (Read-Screen) 'Full-screen camera'
     Send-RemoteKey DPAD_RIGHT DPAD_CENTER DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_DOWN
     Assert-Focus (Read-Screen) 'Start simulation'
@@ -256,9 +304,16 @@ try {
         "AMS 0 $middleDot Humidity  34% RH", "AMS 0 $middleDot Drying  1h 16m remaining")
     Write-Output 'All simulator scenarios were reachable by D-pad.'
 
-    # A closed emulator loopback port exercises the actual Media3 player without a printer.
-    Invoke-TvAdb shell am force-stop $app
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+}
+
+try {
+    Restart-ToSetup
+    Assert-Text (Read-Screen) 'IP address or hostname'
+    if (-not $RecoveryOnly) { Test-SimulatorNavigation }
+
+    # Closed loopback ports exercise automatic retries on both live adapters.
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     Assert-Focus (Read-Screen) 'Full-screen camera'
     Send-RemoteKey DPAD_RIGHT DPAD_CENTER DPAD_DOWN DPAD_CENTER
     Invoke-TvAdb shell input text 127.0.0.1
@@ -276,50 +331,69 @@ try {
     Assert-Text $screen 'fixture-code' -Absent
     Assert-Text $screen ([string]::new([char]0x2022, 8))
     Send-RemoteKey DPAD_DOWN DPAD_CENTER
-    Start-Sleep -Seconds 2
+    Start-Sleep -Seconds 4
     $screen = Read-Screen
-    Assert-Text $screen 'Camera failed'
+    Assert-Text $screen "Camera reconnecting$([char]0x2026)"
     Assert-Text $screen 'Retry camera'
+    Assert-Text $screen 'Retry MQTT'
     Assert-Text $screen 'Disconnect MQTT'
     $appProcess = (Invoke-TvAdb shell pidof $app).Trim()
     Send-RemoteKey BACK DPAD_LEFT DPAD_CENTER
-    Assert-Text (Read-Screen) 'Camera failed'
+    Assert-Text (Read-Screen) "Camera reconnecting$([char]0x2026)"
     Send-RemoteKey BACK DPAD_RIGHT DPAD_CENTER
     Assert-Text (Read-Screen) 'Retry camera'
-    $playerLog = Invoke-TvAdb logcat -d "--pid=$appProcess" -s ExoPlayerImpl:I '*:S'
-    if (@($playerLog -match 'ExoPlayerImpl: Init ').Count -ne 1 -or $playerLog -match 'ExoPlayerImpl: Release ') {
-        throw 'Navigation recreated or released the Media3 player.'
+    $null = Assert-PlayerCleanup $appProcess -MinimumAttempts 3 -AllowActive
+
+    # Backgrounding during recovery cancels scheduled players and resumes the desired channels.
+    Send-RemoteKey HOME
+    $backgroundAttempts = Assert-PlayerCleanup $appProcess -MinimumAttempts 3
+    Start-Sleep -Seconds 5
+    if ((Assert-PlayerCleanup $appProcess -MinimumAttempts 3) -ne $backgroundAttempts) {
+        throw 'A camera retry started while the app was in the background.'
     }
-    Send-RemoteKey DPAD_DOWN
-    Assert-Focus (Read-Screen) 'Disconnect all'
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+    Start-Sleep -Seconds 2
+    $screen = Read-Screen
+    if (-not $screen.SelectSingleNode('//node[@text="Back to dashboard"]')) {
+        Move-To 'Setup & diagnostics' DPAD_RIGHT
+        Send-RemoteKey DPAD_CENTER
+    }
+    Assert-Text (Read-Screen) 'Retry camera'
+    $resumedAttempts = Assert-PlayerCleanup $appProcess -MinimumAttempts ($backgroundAttempts + 1) -AllowActive
+
+    Move-To 'Disconnect all'
     Send-RemoteKey DPAD_CENTER
     $screen = Read-Screen
     Assert-Text $screen 'Disconnect camera' -Absent
     Assert-Text $screen 'Disconnect MQTT' -Absent
     Assert-Text $screen 'Connect saved printer'
-    $playerLog = Invoke-TvAdb logcat -d "--pid=$appProcess" -s ExoPlayerImpl:I '*:S'
-    if (@($playerLog -match 'ExoPlayerImpl: Release ').Count -ne 1) {
-        throw 'Explicit disconnect did not release the Media3 player.'
+    $stoppedAttempts = Assert-PlayerCleanup $appProcess -MinimumAttempts $resumedAttempts
+    Start-Sleep -Seconds 5
+    if ((Assert-PlayerCleanup $appProcess -MinimumAttempts $stoppedAttempts) -ne $stoppedAttempts) {
+        throw 'Explicit disconnect allowed another camera retry.'
     }
-    Write-Output 'Controlled camera failure, player retention across screens and explicit release passed.'
+    Write-Output 'Loopback backoff, navigation, background recovery and explicit retry cancellation passed.'
+
+    if ($UntrustedTlsPort) {
+        Test-TerminalChannel 322 'Camera failed' 'Retry MQTT'
+        Test-TerminalChannel 8883 'MQTT TLS rejected the printer certificate or serial. Manual retry required.' "Camera reconnecting$([char]0x2026)"
+        Write-Output 'Terminal TLS rejection and independent retries passed on both channels.'
+    }
 
     # Explicit disconnect lasts until the process exits.
     Send-RemoteKey HOME
-    Invoke-TvAdb shell am start -W -n $activity | Out-Null
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
     Assert-Text (Read-Screen) 'Connect saved printer'
     Restart-ToSetup
     $screen = Read-Screen
     Assert-Text $screen 'Printer address  127.0.0.1'
     Assert-Text $screen 'Printer serial  TEST-PRINTER'
     Assert-Text $screen 'Disconnect all'
-    Assert-Text $screen 'Camera failed'
+    Assert-Text $screen "Camera reconnecting$([char]0x2026)"
     Assert-Text $screen 'Disconnect MQTT'
     Assert-Text $screen 'fixture-code' -Absent
     $startupProcess = (Invoke-TvAdb shell pidof $app).Trim()
-    $startupLog = Invoke-TvAdb logcat -d "--pid=$startupProcess" -s ExoPlayerImpl:I '*:S'
-    if (@($startupLog -match 'ExoPlayerImpl: Init ').Count -ne 1) {
-        throw 'Expected one camera session on startup.'
-    }
+    $null = Assert-PlayerCleanup $startupProcess -MinimumAttempts 1 -AllowActive
 
     # Start and stop simulation, then reconnect using the saved code.
     Move-To 'Start simulation'

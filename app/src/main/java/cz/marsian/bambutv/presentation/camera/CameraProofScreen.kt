@@ -204,7 +204,7 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                     style = MaterialTheme.typography.titleLarge, color = AppText)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (owner.hasConfiguration &&
-                        (!owner.cameraDesired || camera.phase in setOf(CameraPhase.FAILED, CameraPhase.INTERRUPTED))
+                        (!owner.cameraDesired || camera.phase in setOf(CameraPhase.FAILED, CameraPhase.RECONNECTING))
                     ) {
                         Button(enabled = !setupState.busy, onClick = coordinator::retryCamera) { Text("Retry camera") }
                     }
@@ -240,7 +240,7 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                 Button(onClick = { showTelemetry = true }, modifier = Modifier.focusRequester(telemetryFocus)) {
                     Text("Telemetry details")
                 }
-                if (owner.hasConfiguration && (!owner.mqttDesired || visibleMqtt.phase == MqttPhase.FAILED)) {
+                if (owner.hasConfiguration && (!owner.mqttDesired || visibleMqtt.phase in setOf(MqttPhase.FAILED, MqttPhase.RECONNECTING))) {
                     Button(enabled = !setupState.busy, onClick = coordinator::retryMqtt) { Text("Retry MQTT") }
                 }
                 if (owner.hasConfiguration && owner.mqttDesired) {

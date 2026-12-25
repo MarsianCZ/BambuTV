@@ -42,12 +42,3 @@ internal class CameraEndpoint private constructor(
             if (host.contains(':')) "[$host]" else host
     }
 }
-
-internal fun sanitizeCameraError(message: String?, secrets: Collection<String>): String {
-    var sanitized = message.orEmpty()
-        .replace(Regex("(?i)rtsps?://[^\\s\\\"']+"), "RTSP endpoint [redacted]")
-    for (secret in secrets.filter(String::isNotEmpty).sortedByDescending(String::length)) {
-        sanitized = sanitized.replace(secret, "[redacted]", ignoreCase = false)
-    }
-    return sanitized.trim().take(280)
-}

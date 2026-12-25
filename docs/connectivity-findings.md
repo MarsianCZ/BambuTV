@@ -94,6 +94,10 @@ The printing capture confirms the listed print state, progress, remaining-time, 
 
 Snapshot versus incremental-report behavior is still unverified. The MQTT tool does not request a full state snapshot, and the captures do not establish which message is complete initial state or how reports behave after reconnect. The `printing.jsonl` reports shared one observed nested shape, while the longer concurrent sample omitted one AMS reason path from some reports. The tool subscribes to reports only and sends no printer command.
 
+## Connection recovery verification
+
+Controlled recovery checks exercise TLS and read-only MQTT with synthetic loopback endpoints. A decoded local RTSPS fixture is unavailable. The unit watchdog tests exercise timeouts and frame progress with simulated time, and the emulator verified repeated camera attempts on a closed port, foreground cleanup, and terminal TLS rejection while MQTT kept retrying. Reversing the fixture roles stopped MQTT retry after one certificate rejection while camera attempts continued. Successful decoded playback after an actual interruption, combined live recovery, and playback and remote behavior on the TCL 55C8L remain open. See the [current policy and manual checklist](session-lifecycle.md#connection-recovery).
+
 ## Camera observations
 
 TCP reachability, the validated TLS chain/name, Digest authentication, and H.264 RTP delivery are confirmed on the candidate camera port using the local root plus N6-V2 intermediate bundle. The SDP omits resolution and frame rate. A 15-second stream sample delivered media in all three observation windows; a separate 600-second concurrent diagnostic was reported successful by the user. The user subsequently reported successful decoded playback in the Android TV emulator on the development machine; physical-TV playback remains untested. The diagnostic reports values advertised in SDP and measures time to the first interleaved RTP media packet. Mark unadvertised properties unknown unless measured by preview or another validated decoder.
