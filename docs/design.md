@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Milestone 2 includes the TV dashboard, full-screen camera and diagnostics on the foreground-owned MQTT and Media3 foundation. Secure persistent setup and independent connection recovery are implemented. Target-hardware recovery validation remains open.
+**Status:** Milestone 2 includes the TV dashboard, full-screen camera, diagnostics, keep-awake toggle and API 34+ system PiP on the visible-Activity-owned MQTT and Media3 foundation. Secure persistent setup and independent connection recovery are implemented. Target-hardware recovery and PiP validation remain open.
 
 ## 1. Purpose and scope
 
@@ -14,6 +14,7 @@ The initial target hardware is a **Bambu Lab X2D** printer and a **TCL 55C8L** G
 - Display live camera footage and continuously updated printer telemetry together.
 - Show printer and job state, progress, estimated remaining time and completion time, current/total layer count, nozzle and bed temperatures, and AMS/filament information as supported by the printer.
 - Switch between the main dashboard and full-screen camera view with an optional information overlay.
+- Let the user opt in to keeping the screen awake during full-screen monitoring, and enter a compact system PiP monitor on compatible TVs.
 - Clearly indicate connection failures, stale telemetry and unavailable camera footage; reconnect automatically where practical.
 - Surface fresh printer alerts and intervention-required conditions. Keep individual codes and health freshness in Telemetry details.
 - Use a TV remote for the entire application, including setup.
@@ -24,7 +25,6 @@ Monitoring is read-only in the MVP. Printer controls, multi-printer monitoring, 
 
 These are ideas from the brainstorming discussion, not commitments for the first release:
 
-- Compact picture-in-picture (PiP) view: evaluate both in-app compact mode and system-level PiP, depending on TV support.
 - Technical view with detailed telemetry and temperature charts.
 - Notifications for print completion, pause, failure or other intervention-required states.
 - Printer controls (see priorities below).
@@ -68,6 +68,13 @@ This wireframe is illustrative; the layout and proportions are not final. Values
 - Show the leading fresh printer alert briefly on entry and when it changes, independent of the optional telemetry overlay.
 - Return to the dashboard with Back without requiring a new printer connection.
 - Show a meaningful error or loading state rather than a permanently frozen frame.
+
+### Keep awake and picture-in-picture
+
+- The dashboard provides an explicit **Keep awake** toggle for the current monitoring session, off on a fresh launch. Apply `FLAG_KEEP_SCREEN_ON` while opted in and resumed full-screen. Clear it on pause, PiP entry or manual disable. Media3 uses `WAKE_MODE_NONE` and the merged application manifest removes its wake-lock permission. See [Android TV Ambient Mode](https://developer.android.com/training/tv/playback/ambient-mode).
+- The dashboard offers **PiP** during a monitoring session or simulation on API 34+ devices advertising `FEATURE_PICTURE_IN_PICTURE` and allowing the app to use it. The activity declares `supportsPictureInPicture` and uses the TV `smartHome` category for the connected printer camera and status. BambuTV sets a system title and subtitle and enters PiP on explicit selection. If Android rejects entry, the dashboard stays open and explains the failure. See [Android TV multitasking](https://developer.android.com/training/tv/get-started/multitasking) and [TV app quality](https://developer.android.com/docs/quality-guidelines/tv-app-quality).
+- Use a system-managed 4:3 window containing the aspect-ratio-preserving camera preview and a compact status strip with printer state, progress and estimated finish. Preserve unavailable/stale/simulated labels, and do not estimate completion from stale data. Show a short alert indicator for a fresh printer alert. The system handles window position, size, expansion and dismissal; returning restores dashboard focus.
+- Keep one existing session/decoder pair across full-screen and PiP surface changes. The started/stopped lifecycle continues monitoring while the Activity is visible in PiP, including when paused; suspend both channels once no longer visible. No background service, overlay permission or wake lock is needed.
 
 ### Setup and navigation
 
@@ -186,7 +193,7 @@ MQTT report -> parse -> merge into printer state -> StateFlow
 Video connection -> video source / player ------------> Camera view
 ```
 
-An Activity-scoped ViewModel retains `PrinterSessionCoordinator` across configuration recreation. Activity start/stop defines the foreground boundary; backgrounding suspends both channels, cancels reconnect and watchdog work, and releases playback resources. The ViewModel loads and validates the saved configuration asynchronously once at startup and requests both channels when it is available. The coordinator retains channel intent and the validated in-memory configuration, then resumes only channels that remain desired. An explicit disconnect or simulator selection takes precedence during the current process. `PrinterMqttSession` owns the MQTT client, freshness timer, bounded retry and simulator timer on one executor. `Media3CameraSession` owns player creation, secure socket setup, playback callbacks and release on the main looper. Compose observes immutable owner, MQTT and camera state, attaches a player surface and reports its availability. Camera and MQTT stop/retry independently. Unknown measurements use nullable fields and render as unavailable. Per-field elapsed-time timestamps mark retained live values stale after disconnect and after each reconnect attempt until that field is refreshed. Synthetic snapshots keep simulator provenance after stop and are cleared when the source changes. Saved edits take effect after the storage transaction succeeds. The coordinator stops the old channels and changes the configuration revision so queued updates from the prior configuration are excluded, even when the serial stays the same.
+An Activity-scoped ViewModel retains `PrinterSessionCoordinator` across configuration recreation. Activity start/stop defines the visible-session boundary, including a visible PiP window; stopping suspends both channels, cancels reconnect and watchdog work, and releases playback resources. The ViewModel loads and validates the saved configuration asynchronously once at startup and requests both channels when it is available. The coordinator retains channel intent and the validated in-memory configuration, then resumes only channels that remain desired. An explicit disconnect or simulator selection takes precedence during the current process. `PrinterMqttSession` owns the MQTT client, freshness timer, bounded retry and simulator timer on one executor. `Media3CameraSession` owns player creation, secure socket setup, playback callbacks and release on the main looper. Compose observes immutable owner, MQTT and camera state, attaches a player surface and reports its availability. Camera and MQTT stop/retry independently. Unknown measurements use nullable fields and render as unavailable. Per-field elapsed-time timestamps mark retained live values stale after disconnect and after each reconnect attempt until that field is refreshed. Synthetic snapshots keep simulator provenance after stop and are cleared when the source changes. Saved edits take effect after the storage transaction succeeds. The coordinator stops the old channels and changes the configuration revision so queued updates from the prior configuration are excluded, even when the serial stays the same.
 
 Navigation changes screen and focus state within the Activity. Each camera view attaches a surface to the existing Media3 player and clears its view binding on disposal. The session owns player replacement and monitors rendered output for stalls. Transient errors, unexpected stream end and confirmed stalls can trigger automatic recovery. Confirmed terminal failures and exhausted retry budgets require manual retry. The synthetic camera preview is a local illustration with separate unavailable and interrupted states.
 
@@ -255,6 +262,10 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [x] Extend read-only reports and the simulator with job names, per-extruder and bed actual/target readings, and AMS filament details. Show additional supported readings in paginated diagnostics. See [field evidence and limitations](extended-telemetry.md).
 - [x] Add health reporting, speed and detailed stages, chamber temperature, AMS humidity and drying timer, printer Wi-Fi, fan levels and light states using the documented report interpretations. Exercise job and health deltas through scheduled simulator scenarios.
 - [x] Recheck the updated application against the real printer in the emulator (user-reported success on 2026-12-25; individual field and recovery checks remain open).
+- [x] Implement the explicit keep-awake toggle and API 34+ system PiP presentation using the shared monitoring session.
+- [x] Verify the keep-awake window flag and simulator PiP entry, progress updates, compact layout and D-pad focus on expansion on the API 34 TV emulator. See the [verification record](session-lifecycle.md#keep-awake-and-pip-verification-2026-12-25).
+- [x] Verify camera retry, nonoverlapping Media3 player lifetimes and retry cancellation after PiP dismissal using closed emulator loopback ports.
+- [ ] Verify decoded video and live MQTT in PiP, firmware support, system window sizing and controls, and Ambient Mode and Energy Saver behavior on the TCL 55C8L. See the [target-TV checklist](session-lifecycle.md#tcl-55c8l-and-x2d-checklist).
 - [ ] Confirm active HMS and print errors, operational telemetry and phase mappings, external spool selection and multi-module tray mapping with independently identified hardware.
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
 
@@ -264,7 +275,7 @@ On the Android TV API 34 ARM64 emulator at 1280 × 720, D-pad checks covered the
 
 ### Milestone 3 — optional extensions
 
-Prioritize based on actual usage: printer controls, notifications, PiP, expanded diagnostics, multiple printers and history. Reassess feasibility and security for each feature separately.
+Prioritize based on actual usage: printer controls, notifications, expanded diagnostics, multiple printers and history. Reassess feasibility and security for each feature separately.
 
 ## 7. Open decisions
 

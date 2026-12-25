@@ -66,29 +66,54 @@ internal enum class MonitoringScreen {
     fun back() = DASHBOARD
 }
 
+private enum class DashboardControl { CAMERA, DIAGNOSTICS, PIP }
+
 @Composable
-internal fun MonitoringApp(coordinator: PrinterSessionCoordinator, setup: PrinterSetup) {
+internal fun MonitoringApp(
+    coordinator: PrinterSessionCoordinator,
+    setup: PrinterSetup,
+    inPip: Boolean,
+    pipAvailable: Boolean,
+    enterPip: () -> Unit,
+    keepAwake: Boolean,
+    toggleKeepAwake: () -> Unit,
+) {
     var screen by rememberSaveable { mutableStateOf(MonitoringScreen.DASHBOARD) }
-    var dashboardFocus by rememberSaveable { mutableStateOf(MonitoringScreen.CAMERA) }
+    var dashboardFocus by rememberSaveable { mutableStateOf(DashboardControl.CAMERA) }
     var showOverlay by rememberSaveable { mutableStateOf(true) }
     val owner by coordinator.state.collectAsState()
     val mqtt by coordinator.mqttState.collectAsState()
     val camera by coordinator.cameraState.collectAsState()
     val visibleMqtt = mqtt.forOwner(owner)
     val dashboard = visibleMqtt.dashboard(Instant.now())
+    val showPip = pipAvailable && (owner.mqttDesired || owner.cameraDesired)
 
-    BackHandler(enabled = screen != MonitoringScreen.DASHBOARD) { screen = screen.back() }
+    BackHandler(enabled = !inPip && screen != MonitoringScreen.DASHBOARD) { screen = screen.back() }
+
+    if (inPip) {
+        PictureInPictureScreen(camera, owner, dashboard)
+        return
+    }
 
     when (screen) {
         MonitoringScreen.DASHBOARD -> DashboardScreen(
             dashboard, owner, camera, visibleMqtt.phase, dashboardFocus,
             open = { destination ->
-                dashboardFocus = destination
+                dashboardFocus = if (destination == MonitoringScreen.DIAGNOSTICS) {
+                    DashboardControl.DIAGNOSTICS
+                } else DashboardControl.CAMERA
                 screen = destination
             },
             toggleSimulator = {
                 if (owner.simulationActive) coordinator.stopSimulator() else coordinator.startSimulator()
             },
+            showPip = showPip,
+            enterPip = {
+                dashboardFocus = DashboardControl.PIP
+                enterPip()
+            },
+            keepAwake = keepAwake,
+            toggleKeepAwake = toggleKeepAwake,
         )
         MonitoringScreen.CAMERA -> FullCameraScreen(camera, owner, dashboard, showOverlay) {
             showOverlay = !showOverlay
@@ -109,14 +134,23 @@ private fun DashboardScreen(
     owner: PrinterSessionOwnerState,
     camera: CameraSessionState,
     mqttPhase: MqttPhase,
-    returnFocus: MonitoringScreen,
+    returnFocus: DashboardControl,
     open: (MonitoringScreen) -> Unit,
     toggleSimulator: () -> Unit,
+    showPip: Boolean,
+    enterPip: () -> Unit,
+    keepAwake: Boolean,
+    toggleKeepAwake: () -> Unit,
 ) {
     val cameraFocus = remember { FocusRequester() }
     val diagnosticsFocus = remember { FocusRequester() }
+    val pipFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        (if (returnFocus == MonitoringScreen.DIAGNOSTICS) diagnosticsFocus else cameraFocus).requestFocus()
+        when (returnFocus) {
+            DashboardControl.DIAGNOSTICS -> diagnosticsFocus
+            DashboardControl.PIP -> if (showPip) pipFocus else cameraFocus
+            DashboardControl.CAMERA -> cameraFocus
+        }.requestFocus()
     }
     Column(
         Modifier.fillMaxSize().background(AppBackground).padding(horizontal = 32.dp, vertical = 23.dp),
@@ -202,7 +236,7 @@ private fun DashboardScreen(
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = { open(MonitoringScreen.CAMERA) }, modifier = Modifier.focusRequester(cameraFocus)) {
                 Text("Full-screen camera")
             }
@@ -211,6 +245,14 @@ private fun DashboardScreen(
             }
             Button(onClick = toggleSimulator) {
                 Text(if (owner.simulationActive) "Stop simulation" else "Start simulation")
+            }
+            Button(onClick = toggleKeepAwake) {
+                Text(if (keepAwake) "Keep awake: On" else "Keep awake: Off")
+            }
+            if (showPip) {
+                Button(onClick = enterPip, modifier = Modifier.focusRequester(pipFocus)) {
+                    Text("PiP")
+                }
             }
         }
     }
@@ -338,7 +380,7 @@ private fun SimulationLabel(owner: PrinterSessionOwnerState) {
     )
 }
 
-private fun finishTime(instant: Instant): String =
+internal fun finishTime(instant: Instant): String =
     DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault()).format(instant)
 
 private fun MqttPhase.summary(): String = when (this) {

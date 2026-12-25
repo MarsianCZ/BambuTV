@@ -1,10 +1,10 @@
 # Printer session lifecycle and architecture
 
-**Status:** Foreground session ownership, secure persistent setup and independent reconnection are implemented. The recovery verification below records the current automated and emulator results.
+**Status:** Visible Activity session ownership, secure persistent setup and independent reconnection are implemented. The verification below records the automated and emulator results.
 
 ## Connection recovery
 
-Both foreground channels retry confirmed transient connection failures independently with delays of 1, 2, 4, 8, 16 and up to 30 seconds. An unclassified failure has a two-retry budget per recovery cycle. Confirmed security, configuration and protocol or media incompatibility failures stop automatic attempts. Diagnostics use fixed summaries and show a retry number and the scheduled delay when useful.
+Both channels retry confirmed transient connection failures independently while BambuTV is visible full-screen or in PiP, with delays of 1, 2, 4, 8, 16 and up to 30 seconds. An unclassified failure has a two-retry budget per recovery cycle. Confirmed security, configuration and protocol or media incompatibility failures stop automatic attempts. Diagnostics use fixed summaries and show a retry number and the scheduled delay when useful.
 
 Camera TCP connect and TLS handshake are bounded at eight seconds each. The watchdog allows 20 seconds to reach playback readiness and a separate 20 seconds for video output once ready with a surface. After the last frame, a three-second gap removes the live label, and a 12-second stall reconnects. Twelve seconds of continuous post-startup buffering also triggers recovery. Media3 errors, unexpected idle and end-of-stream can trigger earlier recovery. Fifteen seconds of advancing video resets camera backoff.
 
@@ -27,6 +27,21 @@ The owner retains one desired state per channel. Manual retry invalidates pendin
 3. During a retry, disconnect one channel in diagnostics. Confirm the other remains live or continues recovery. Retry the stopped channel manually. Repeat with the channels reversed.
 4. Press Home and return during both healthy playback and a pending retry. Confirm that only desired channels resume. Try an intentionally incorrect LAN access code in the app and restore the correct code after confirming automatic attempts stop.
 5. Monitor a long print without changing printer settings. Record unsolicited reconnects, prolonged buffering, delayed telemetry and any D-pad issues.
+
+## Keep-awake and PiP verification (2026-12-25)
+
+- The Windows ARM64 wrapper passed all 77 unit tests and assembled the debug APK. Coverage includes API and feature gating, the keep-awake policy, compact printer state and alert text, missing and stale progress, and ETA suppression when inputs are stale.
+- On the API 34 ARM64 Android TV emulator at 1280 × 720, the regression verified the default off state, D-pad toggle, selection across dashboard, camera and diagnostics, and actual `FLAG_KEEP_SCREEN_ON` state through Home, PiP entry, expansion and manual disable.
+- Android provided a 235 × 176 px PiP window (177 × 132 dp). Screenshots showed the aspect-ratio-preserving synthetic preview, visible `SIMULATED` label, printer state, progress increasing from 43% to 46%, and estimated finish. With Android TV Settings in the foreground, the same window visibly fit stale state and progress, unavailable finish, and a printer error with an intervention alert. System expansion restored dashboard focus to **PiP**. The emulator checks used an isolated Android user profile.
+- Disabling PiP for BambuTV immediately before selecting the dashboard button left the simulated dashboard open, removed the unavailable button and returned focus to **Full-screen camera**. The permission was restored after the check.
+- The final APK passed the recovery regression with closed emulator loopback ports. Media3 continued retrying in PiP without overlapping player lifetimes. Dismissing the window stopped further camera attempts, and reopening BambuTV restored MQTT retry. Background retry cancellation, foreground recovery, explicit disconnect and saved setup also passed. Coordinator unit tests exercise suspension of both channels.
+- An initial emulator run exposed Media3's default partial wake lock during failed camera connection attempts. The final player configuration uses `WAKE_MODE_NONE`, and the rebuilt APK omits the inherited `WAKE_LOCK` permission. Android's power log recorded no app wake-lock acquisition during the final recovery run.
+
+### TCL 55C8L and X2D checklist
+
+1. With approval, check the installed TV firmware for Android 14+ PiP support and the system setting for BambuTV. Start simulation and verify the button, system menu, window size, readable text at viewing distance, and D-pad focus on expansion. Where the TV exposes a PiP permission, disable it and verify the dashboard stays usable.
+2. With both live channels running, enter PiP and open another app. Confirm that the camera continues rendering with the correct aspect ratio, that fresh MQTT updates change progress and ETA, and that stale, unavailable and alarm states are legible. Interrupt and restore the network to exercise independent recovery while pinned, then expand and dismiss PiP to check transport continuity and cleanup.
+3. Check Ambient Mode and Energy Saver on the TV with Keep awake enabled and disabled, on Home, and while PiP is visible. The emulator result covers Android window flags. Actual panel behavior, decoded RTSPS playback and authenticated MQTT in PiP remain target-device checks.
 
 ## Prior implementation and verification record
 

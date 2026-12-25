@@ -113,7 +113,9 @@ internal class Media3CameraSession(
                 .setForceUseRtpTcp(true)
                 .setSocketFactory(sockets)
                 .createMediaSource(MediaItem.fromUri(endpoint.mediaUri()))
-            val player = ExoPlayer.Builder(appContext).build()
+            val player = ExoPlayer.Builder(appContext)
+                .setWakeMode(C.WAKE_MODE_NONE)
+                .build()
             val current = Attempt(startedAt, sockets, player)
             attempt = current
             mutableState.value = mutableState.value.copy(

@@ -28,8 +28,14 @@ function Send-RemoteKey {
 }
 
 function Read-Screen {
-    Invoke-TvAdb shell uiautomator dump $dumpPath | Out-Null
-    [xml] (Invoke-TvAdb shell cat $dumpPath)
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        Invoke-TvAdb shell rm -f $dumpPath | Out-Null
+        $result = Invoke-TvAdb shell uiautomator dump $dumpPath
+        if ($result -match 'dumped to:') {
+            return [xml] (Invoke-TvAdb shell cat $dumpPath)
+        }
+    }
+    throw "Unable to read the current TV window. $result"
 }
 
 function Assert-Text($screen, [string] $text, [switch] $Absent) {
@@ -49,6 +55,92 @@ function Read-Progress($screen) {
     $progress = @($screen.SelectNodes('//node/@text') | Where-Object Value -Match '^\d+%$')
     if ($progress.Count -ne 1) { throw 'Expected one active print progress value.' }
     [int] ($progress[0].Value.TrimEnd('%'))
+}
+
+function Assert-KeepAwake([bool] $Expected, [switch] $Background) {
+    $windows = (Invoke-TvAdb shell dumpsys window windows) -join "`n"
+    $window = $windows -split '(?m)^  Window #\d+ ' | Where-Object {
+        ($_ -split "`n", 2)[0] -match ([regex]::Escape("$app/$app.MainActivity"))
+    }
+    if (-not $Background -and -not $window) {
+        throw 'BambuTV application window is missing from WindowManager.'
+    }
+    if ((($window -join "`n") -match '\bKEEP_SCREEN_ON\b') -ne $Expected) {
+        throw "Expected BambuTV FLAG_KEEP_SCREEN_ON to be $Expected."
+    }
+}
+
+function Test-KeepAwake {
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+    $screen = Read-Screen
+    Assert-Focus $screen 'Full-screen camera'
+    Assert-Text $screen 'Keep awake: Off'
+    Assert-KeepAwake $false
+    Move-To 'Keep awake: Off' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER
+    Assert-Focus (Read-Screen) 'Keep awake: On'
+    Assert-KeepAwake $true
+    Move-To 'Full-screen camera' DPAD_LEFT
+    Send-RemoteKey DPAD_CENTER
+    Assert-Focus (Read-Screen) 'Hide telemetry'
+    Assert-KeepAwake $true
+    Send-RemoteKey BACK DPAD_RIGHT DPAD_CENTER
+    Assert-Text (Read-Screen) 'IP address or hostname'
+    Assert-KeepAwake $true
+    Send-RemoteKey BACK HOME
+    Assert-KeepAwake $false -Background
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+    Assert-Text (Read-Screen) 'Keep awake: On'
+    Assert-KeepAwake $true
+    Move-To 'Keep awake: On' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER
+    Assert-Focus (Read-Screen) 'Keep awake: Off'
+    Assert-KeepAwake $false
+    Write-Output 'Keep-awake D-pad toggle, navigation, Home and actual window flags passed.'
+}
+
+function Assert-Pip([bool] $Expected) {
+    for ($attempt = 0; $attempt -lt 8; $attempt++) {
+        $tasks = (Invoke-TvAdb shell dumpsys activity activities) -join "`n"
+        $pinned = $tasks -match '(?m)^\s*\* Task\{[^\r\n]*cz\.marsian\.bambutv[^\r\n]*mode=pinned\b'
+        if ($pinned -eq $Expected) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "Expected BambuTV pinned task to be $Expected."
+}
+
+function Test-SimulatorPip {
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Move-To 'Start simulation' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER
+    $screen = Read-Screen
+    if (-not $script:pipSupported) {
+        Assert-Text $screen 'PiP' -Absent
+        Write-Output 'PiP entry is hidden on this unsupported TV image.'
+        return
+    }
+    Move-To 'Keep awake: Off' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER DPAD_RIGHT
+    Assert-Focus (Read-Screen) 'PiP'
+    Assert-KeepAwake $true
+    $before = Read-Progress (Read-Screen)
+    Send-RemoteKey DPAD_CENTER
+    Assert-Pip $true
+    Assert-KeepAwake $false
+    Start-Sleep -Seconds 7
+
+    # KEYCODE_WINDOW opens the system menu on the Android TV test image.
+    Send-RemoteKey WINDOW DPAD_CENTER
+    Assert-Pip $false
+    $screen = Read-Screen
+    Assert-Focus $screen 'PiP'
+    Assert-Text $screen "SIMULATED $middleDot Printing"
+    if ((Read-Progress $screen) -le $before) { throw 'Simulation did not advance across PiP.' }
+    Assert-KeepAwake $true
+    Write-Output 'System PiP entry, simulator continuity, window flag and expansion focus passed.'
 }
 
 function Restart-ToSetup {
@@ -307,9 +399,19 @@ function Test-SimulatorNavigation {
 }
 
 try {
+    $api = [int] (Invoke-TvAdb shell getprop ro.build.version.sdk)
+    $features = Invoke-TvAdb shell pm list features
+    $script:pipSupported = $api -ge 34 -and 'feature:android.software.picture_in_picture' -in $features
+    if (Invoke-TvAdb shell dumpsys package $app | Select-String '\bandroid\.permission\.WAKE_LOCK\b') {
+        throw 'BambuTV requested the wake-lock permission.'
+    }
     Restart-ToSetup
     Assert-Text (Read-Screen) 'IP address or hostname'
-    if (-not $RecoveryOnly) { Test-SimulatorNavigation }
+    if (-not $RecoveryOnly) {
+        Test-KeepAwake
+        Test-SimulatorPip
+        Test-SimulatorNavigation
+    }
 
     # Closed loopback ports exercise automatic retries on both live adapters.
     Invoke-TvAdb shell am force-stop --user current $app
@@ -343,6 +445,32 @@ try {
     Send-RemoteKey BACK DPAD_RIGHT DPAD_CENTER
     Assert-Text (Read-Screen) 'Retry camera'
     $null = Assert-PlayerCleanup $appProcess -MinimumAttempts 3 -AllowActive
+
+    if ($script:pipSupported) {
+        Send-RemoteKey BACK
+        Move-To 'PiP' DPAD_RIGHT
+        Send-RemoteKey DPAD_CENTER
+        Assert-Pip $true
+        $pinnedAttempts = Assert-PlayerCleanup $appProcess -MinimumAttempts 3 -AllowActive
+        $after = $pinnedAttempts
+        for ($second = 0; $second -lt 35 -and $after -eq $pinnedAttempts; $second++) {
+            Start-Sleep -Seconds 1
+            $after = Assert-PlayerCleanup $appProcess -MinimumAttempts $pinnedAttempts -AllowActive
+        }
+        if ($after -eq $pinnedAttempts) { throw 'Camera retries did not continue in PiP.' }
+        Send-RemoteKey WINDOW DPAD_RIGHT DPAD_CENTER
+        Assert-Pip $false
+        $dismissedAttempts = Assert-PlayerCleanup $appProcess -MinimumAttempts $after
+        Start-Sleep -Seconds 5
+        if ((Assert-PlayerCleanup $appProcess -MinimumAttempts $dismissedAttempts) -ne $dismissedAttempts) {
+            throw 'A camera retry started after PiP dismissal.'
+        }
+        Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+        Move-To 'Full-screen camera' DPAD_LEFT
+        Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+        Assert-Text (Read-Screen) 'Retry MQTT'
+        Write-Output 'Camera retry and nonoverlapping Media3 lifetimes in PiP, dismissal cleanup and MQTT return passed.'
+    }
 
     # Backgrounding during recovery cancels scheduled players and resumes the desired channels.
     Send-RemoteKey HOME

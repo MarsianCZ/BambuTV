@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -60,6 +61,7 @@ internal fun CameraPreview(
     camera: CameraSessionState,
     owner: PrinterSessionOwnerState,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val synthetic = owner.sourceMode == TelemetrySourceMode.SIMULATED && owner.foreground && owner.mqttDesired
     Box(modifier.background(Color(0xFF080B0E)), contentAlignment = Alignment.Center) {
@@ -68,19 +70,26 @@ internal fun CameraPreview(
         } else if (owner.sourceMode != TelemetrySourceMode.SIMULATED) {
             camera.player?.let { player -> key(player) { CameraPlayer(camera, Modifier.fillMaxSize()) } }
         }
-        if (synthetic || camera.phase != CameraPhase.PLAYING) {
+        if (owner.sourceMode == TelemetrySourceMode.SIMULATED || camera.phase != CameraPhase.PLAYING) {
             val label = cameraStatus(camera, owner)
             val imageVisible = camera.player != null && camera.hasRenderedFrame
             val showSyntheticImage = synthetic && owner.simulatorScenario != SimulatorScenario.CAMERA_UNAVAILABLE
             Text(
-                if (imageVisible) "$label · Last frame" else label,
+                when {
+                    compact && showSyntheticImage && owner.simulatorScenario != SimulatorScenario.CAMERA_INTERRUPTED ->
+                        "SIMULATED"
+                    imageVisible -> "$label · Last frame"
+                    else -> label
+                },
                 modifier = Modifier
                     .align(if (showSyntheticImage) Alignment.TopStart else Alignment.Center)
-                    .padding(16.dp)
+                    .padding(if (compact) 3.dp else 16.dp)
                     .background(Color(0xEF111820), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = if (compact) 5.dp else 14.dp, vertical = if (compact) 2.dp else 9.dp),
                 color = if (showSyntheticImage) AppText else AppMuted,
-                style = MaterialTheme.typography.titleMedium,
+                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleMedium,
+                maxLines = if (compact) 2 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

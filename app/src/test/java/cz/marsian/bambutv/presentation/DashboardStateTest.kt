@@ -58,6 +58,29 @@ class DashboardStateTest {
     private val now = Instant.parse("2026-12-23T12:00:00Z")
 
     @Test
+    fun compactStatusKeepsPrinterStateAndReportsFreshStaleAndUnavailableReadings() {
+        fun status(scenario: SimulatorScenario) =
+            scenario.snapshot(reducer, 20_000, 0).dashboard(now).pictureInPictureStatus()
+
+        val printing = status(SimulatorScenario.PRINTING)
+        assertEquals("Printing", printing.printer)
+        assertEquals("42%", printing.progress)
+        assertEquals("Finish ${finishTime(now.plusSeconds(74 * 60L))}", printing.finish)
+        val stale = status(SimulatorScenario.STALE)
+        assertTrue(stale.printer.endsWith(" · stale"))
+        assertEquals("42% · stale", stale.progress)
+        assertEquals("Finish unavailable", stale.finish)
+        assertNull(stale.alert)
+        val missing = MqttSessionState().dashboard(now).pictureInPictureStatus()
+        assertEquals("State unavailable", missing.printer)
+        assertEquals("Progress unavailable", missing.progress)
+        assertEquals("Finish unavailable", missing.finish)
+        val error = status(SimulatorScenario.ERROR)
+        assertEquals("Printer error", error.printer)
+        assertEquals("Intervention required", error.alert)
+    }
+
+    @Test
     fun freshPrintingShowsCompletionAnchoredToRemainingObservation() {
         val fixture = SimulatorScenario.PRINTING.snapshot(reducer, 20_000, 0)
         val live = fixture.copy(source = TelemetrySource.LIVE_PRINTER, phase = MqttPhase.LIVE,
