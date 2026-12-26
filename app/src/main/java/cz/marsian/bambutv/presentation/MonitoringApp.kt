@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -57,8 +59,12 @@ import cz.marsian.bambutv.AppMuted
 import cz.marsian.bambutv.AppSurface
 import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.AppWarning
-import cz.marsian.bambutv.BambuGreen
+import cz.marsian.bambutv.AppAccent
+import cz.marsian.bambutv.AppConnected
+import cz.marsian.bambutv.AppError
+import cz.marsian.bambutv.CinemaTheme
 import cz.marsian.bambutv.FloatingMonitorState
+import cz.marsian.bambutv.data.camera.CameraPhase
 import cz.marsian.bambutv.R
 import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.printer.MqttPhase
@@ -90,6 +96,8 @@ private enum class DashboardControl { CAMERA, DIAGNOSTICS, PIP }
 internal fun MonitoringApp(
     coordinator: PrinterSessionCoordinator,
     setup: PrinterSetup,
+    theme: CinemaTheme,
+    selectTheme: suspend (CinemaTheme) -> Unit,
     inPip: Boolean,
     pipAvailable: Boolean,
     enterPip: () -> Unit,
@@ -148,7 +156,7 @@ internal fun MonitoringApp(
         MonitoringScreen.CAMERA -> FullCameraScreen(camera, owner, dashboard, showOverlay) {
             showOverlay = !showOverlay
         }
-        MonitoringScreen.DIAGNOSTICS -> CameraProofScreen(coordinator, setup) { screen = screen.back() }
+        MonitoringScreen.DIAGNOSTICS -> CameraProofScreen(coordinator, setup, theme, selectTheme) { screen = screen.back() }
     }
     if (explainFloatingPermission) {
         Dialog(onDismissRequest = dismissFloatingPermission) {
@@ -206,8 +214,8 @@ private fun DashboardScreen(
         }.requestFocus()
     }
     Column(
-        Modifier.fillMaxSize().background(AppBackground).padding(horizontal = 32.dp, vertical = 23.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().background(AppBackground).padding(horizontal = 32.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -216,41 +224,71 @@ private fun DashboardScreen(
         ) {
             BrandTitle()
             if (owner.isSimulation) SimulationLabel(owner)
+            val mqttColor = when (mqttPhase) {
+                MqttPhase.LIVE -> AppConnected
+                MqttPhase.FAILED -> AppError
+                MqttPhase.STALE, MqttPhase.RECONNECTING -> AppWarning
+                else -> AppMuted
+            }
+            val cameraColor = when (camera.phase) {
+                CameraPhase.PLAYING -> AppConnected
+                CameraPhase.FAILED -> AppError
+                CameraPhase.RECONNECTING, CameraPhase.REBUFFERING -> AppWarning
+                else -> AppMuted
+            }
             Text(
-                "MQTT · ${mqttPhase.summary()}    |    ${cameraStatus(camera, owner)}",
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = mqttColor)) { append("MQTT · ${mqttPhase.summary()}") }
+                    append("    |    ")
+                    withStyle(SpanStyle(color = cameraColor)) { append(cameraStatus(camera, owner)) }
+                },
                 color = AppMuted,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
         state.alert?.let { AlertBanner(it) }
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            CameraPreview(camera, owner, Modifier.weight(1.7f).fillMaxHeight().clip(RoundedCornerShape(16.dp)))
-            Column(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))
-                    .background(AppSurface).padding(horizontal = 19.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                Column {
-                    Text(state.printer.takeUnless { it == "—" } ?: "Printer state unavailable",
-                        color = AppText, style = MaterialTheme.typography.titleLarge)
-                    state.speed?.let { Text(it, color = AppMuted, style = MaterialTheme.typography.bodyMedium) }
+        DashboardHero(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            camera = { CameraPreview(camera, owner, it) },
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(AppMuted.copy(alpha = .24f)))
+                Column(
+                    Modifier.fillMaxSize().padding(start = 20.dp),
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    Column {
+                        Text(state.printer.takeUnless { it == "—" } ?: "Printer state unavailable",
+                            color = AppText, style = MaterialTheme.typography.titleLarge)
+                        state.speed?.let { Text(it, color = AppMuted, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                    Text(
+                        state.jobName.takeUnless { it == "—" } ?: "Job name unavailable",
+                        color = AppText, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Text(state.progress, color = if (state.progressFresh) AppAccent else AppMuted,
+                            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(state.remaining, color = AppText, style = MaterialTheme.typography.headlineSmall)
+                            Text("Remaining", color = AppMuted, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    ProgressTrack(state)
+                    Reading("Estimated finish", state.completion?.let(::finishTime) ?: "—")
+                    Reading("Layer", state.layers)
                 }
-                Text(
-                    state.jobName.takeUnless { it == "—" } ?: "Job name unavailable",
-                    color = AppText, style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                Text(state.progress, color = if (state.progressFresh) BambuGreen else AppMuted,
-                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold))
-                ProgressTrack(state)
-                Reading("Remaining", state.remaining)
-                Reading("Estimated finish", state.completion?.let(::finishTime) ?: "—")
-                Reading("Layer", state.layers)
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(AppMuted.copy(alpha = .24f)))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Column(
-                Modifier.weight(1f).background(AppSurface, RoundedCornerShape(12.dp)).padding(12.dp),
+                Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text("Temperatures · actual / target", color = AppMuted, style = MaterialTheme.typography.bodyMedium)
@@ -267,7 +305,7 @@ private fun DashboardScreen(
                 }
             }
             Column(
-                Modifier.weight(1f).background(AppSurface, RoundedCornerShape(12.dp)).padding(12.dp),
+                Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val module = state.ams.firstOrNull()
@@ -320,13 +358,15 @@ private fun BrandTitle() {
     ) {
         Image(
             painter = painterResource(R.drawable.brand_mark),
+            colorFilter = ColorFilter.tint(AppAccent),
             contentDescription = null,
             modifier = Modifier.size(width = 40.dp, height = 30.4.dp),
         )
+        val accent = AppAccent
         Text(
             text = buildAnnotatedString {
                 append("Bambu")
-                withStyle(SpanStyle(color = BambuGreen)) { append("TV") }
+                withStyle(SpanStyle(color = accent)) { append("TV") }
             },
             style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
             color = AppText,
@@ -339,8 +379,7 @@ private fun BrandTitle() {
 private fun AlertBanner(alert: String, modifier: Modifier = Modifier) {
     Text(
         alert,
-        modifier.background(AppBackground, RoundedCornerShape(8.dp))
-            .border(1.dp, AppWarning, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier.background(AppWarning.copy(alpha = .12f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
         color = AppWarning,
         style = MaterialTheme.typography.titleMedium,
         maxLines = 1,
@@ -352,14 +391,14 @@ private fun AlertBanner(alert: String, modifier: Modifier = Modifier) {
 private fun ProgressTrack(state: DashboardState) {
     val percentage = state.progressPercent
     Box(
-        Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(AppBackground)
+        Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(AppMuted.copy(alpha = .24f))
             .semantics {
                 if (percentage != null) progressBarRangeInfo = ProgressBarRangeInfo(percentage.toFloat(), 0f..100f)
             },
     ) {
         if (percentage != null) {
             Box(Modifier.fillMaxWidth(percentage / 100f).fillMaxHeight()
-                .background(if (state.progressFresh) BambuGreen else AppMuted))
+                .background(if (state.progressFresh) AppAccent else AppMuted))
         }
     }
 }
@@ -382,7 +421,7 @@ internal fun FilamentReading(label: String, slot: FilamentDisplay, modifier: Mod
         val suffix = if (slot.colorStale) " · color stale" else ""
         Text(
             "$label${if (slot.active) " (active)" else ""} · ${slot.material}$suffix",
-            color = if (slot.active) BambuGreen else AppText,
+            color = if (slot.active) AppAccent else AppText,
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
@@ -446,7 +485,11 @@ private fun FullCameraScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(state.printer, color = AppText, style = MaterialTheme.typography.titleMedium)
-                Text(state.progress, color = AppText, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    state.progress,
+                    color = if (state.progressFresh) AppAccent else AppMuted,
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 Text("Remaining  ${state.remaining}", color = AppText, style = MaterialTheme.typography.titleMedium)
             }
         }
@@ -501,9 +544,9 @@ private fun FullCameraScreen(
                     modifier = Modifier.focusRequester(overlayFocus)
                         .onFocusChanged { overlayFocused = it.isFocused },
                     colors = ButtonDefaults.colors(
-                        containerColor = if (overlayFocused) BambuGreen else AppSurface,
+                        containerColor = if (overlayFocused) AppAccent else AppSurface,
                         contentColor = if (overlayFocused) AppBackground else AppText,
-                        focusedContainerColor = BambuGreen,
+                        focusedContainerColor = AppAccent,
                         focusedContentColor = AppBackground,
                     ),
                 ) {

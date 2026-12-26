@@ -1,6 +1,6 @@
 # BambuTV — application design
 
-**Status:** Milestone 2 includes the TV dashboard, full-screen camera, diagnostics, keep-awake toggle and API 34+ system PiP and an opt-in Floating monitor fallback on the shared MQTT and Media3 foundation. Secure persistent setup and independent connection recovery are implemented. Target-hardware recovery and PiP validation remain open.
+**Status:** Milestone 2 includes the TV dashboard, full-screen camera, diagnostics, keep-awake toggle and API 34+ system PiP and an opt-in Floating monitor fallback on the shared MQTT and Media3 foundation. Secure persistent setup and independent connection recovery are implemented. The user confirmed automatic camera and MQTT reconnection and working Floating monitor on 2026-12-26. Detailed recovery scenarios, sustained operation and remaining target-hardware checks are still open.
 
 ## 1. Purpose and scope
 
@@ -56,6 +56,10 @@ The camera is the dominant element, with print progress and the most important t
 ```
 
 This wireframe is illustrative; the layout and proportions are not final. Values are examples, not readings from an actual printer.
+
+The Cinema dashboard uses a low-contrast surface palette with a prominent camera, progress and remaining time. After measuring the header, alerts, lower telemetry and controls, the camera takes the largest whole-pixel 16:9 viewport that fits the remaining height and the left two-thirds of the main row. The job column uses the remaining width. Media3 fits the source inside the viewport, so a non-16:9 stream can retain bars. The simulator and camera placeholders share the same dashboard viewport.
+
+Appearance in Setup & diagnostics offers Copper (default), Iris, Coral, Glacier and Mint. A separate DataStore file holds the selected theme. The Activity and Floating monitor collect this preference independently of session ownership and player construction. Theme accents apply to the app chrome and telemetry emphasis. Connection, warning and error colors and reported filament colors retain their own meanings.
 
 - The dashboard should remain useful even if the camera or some telemetry is unavailable.
 - Distinguish idle, preparing, printing, paused, finished, error and unknown states where the protocol provides enough information.
@@ -262,8 +266,11 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [x] Stabilize session ownership, source provenance, freshness, retry cancellation, foreground lifecycle, and controlled TLS rejection tests. See [session lifecycle record](session-lifecycle.md).
 - [x] Verify D-pad simulator access, provenance after stop, source switch clearing, foreground suspend/resume and explicit-stop behavior on the API 34 ARM64 Android TV emulator.
 - [x] Implement independent camera and MQTT recovery, bounded retry delays, startup and stall detection, SUBACK deadlines and reconnect cancellation. See the [connection recovery record](session-lifecycle.md#connection-recovery).
-- [ ] Verify failure isolation and successful recovery with a decoded RTSPS stream and live MQTT telemetry on the target printer.
+- [x] Confirm automatic reconnection for both camera and MQTT in actual use (user-reported on 2026-12-26).
+- [ ] Record detailed failure-isolation, interruption and recovery scenarios with both live channels on the target hardware.
 - [x] Implement the dashboard, camera overlay and remote navigation with in-memory diagnostics setup and deterministic scenarios.
+- [x] Implement Cinema styling, five persistent color themes and exact 16:9 dashboard camera bounds.
+- [ ] Verify the Cinema redesign at viewing distance on the TCL 55C8L, including D-pad focus and decoded X2D camera playback in the dashboard and compact monitors.
 - [x] Add full-screen-only digital zoom and D-pad panning. Verify scale, pan boundaries and reset in unit tests, and verify focus, telemetry, and decoded and simulated image transforms on the API 34 TV emulator.
 - [ ] Check zoom and pan with the TCL remote and decoded video on the target TCL 55C8L and X2D.
 - [x] Add persistent credential storage and startup connection. See the [session lifecycle record](session-lifecycle.md).
@@ -277,6 +284,7 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [x] Integrate the Floating monitor fallback, standard Android overlay permission flow and shared process session.
 - [x] Verify the redesigned compact layout on the API 34 TV emulator in both modes. Decoded 16:9 video from the configured printer played beneath the bottom telemetry row. The emulator used a 256 × 144 px PiP window and a 335 × 189 px Floating monitor at 213 dpi. Live updates were observed in PiP, and simulator progress advanced in both modes. PiP also displayed stale readings, unavailable values, a printer warning and a simulated camera failure. Floating monitor displayed the last-frame message during live rebuffering.
 - [x] Verify Floating monitor over Home and TCL Media Center, D-pad focus and stop, and manual Ambient Mode entry on the TCL 55C8L.
+- [x] Confirm that the integrated Floating monitor works in actual use (user-reported on 2026-12-26).
 - [ ] Verify sustained Floating monitor playback, live telemetry readability at viewing distance, and recovery on the TCL 55C8L and X2D, including foreground video coexistence, protected video, live TV, active HDMI, automatic Ambient Mode and Energy Saver.
 - [ ] Confirm active HMS and print errors, operational telemetry and phase mappings, external spool selection and multi-module tray mapping with independently identified hardware.
 - [ ] Validate on the TCL 55C8L with an independently identified X2D; physical hardware was explicitly excluded from this task.
@@ -284,6 +292,8 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 The dashboard-stage Gradle run passed all 44 unit tests and assembled the debug APK. Unit coverage includes freshness and estimated completion, simulator scenarios, first-frame gating, terminal camera callbacks and channel isolation.
 
 On the Android TV API 34 ARM64 emulator at 1280 × 720, D-pad checks covered the three screens, overlay toggling, Back and focus restoration, masked setup, all simulator scenarios, and simulator foreground resume and explicit stop. Screenshot review covered the dashboard, camera and diagnostics layouts. A controlled closed loopback connection exercised the real Media3 player and the MQTT reconnect path. SurfaceFlinger showed new view surfaces during navigation. Media3 logged one player initialization across those changes and one release after explicit disconnect. This check covered view changes in the failed-stream state. Active decoded RTSPS playback across screen changes and combined live reconnect remain unverified in this stage. No physical TV or printer was used.
+
+In the Cinema verification run, the debug build and 87 unit tests passed on Windows ARM64. The TV regression passed D-pad theme selection and restart persistence, viewport checks with long job names, alerts, missing values and connection failures, zoom and pan, both compact monitors, independent recovery and persistent setup. On the 1280 × 720 API 34 TV emulator, the live and simulated printing dashboard camera both measured 640 × 360 pixels. The saved printer showed decoded video and live MQTT. Camera recovery also occurred during the session outside the measured selection window. The measured theme change in live diagnostics did not initialize or release a Media3 player. Sustained live playback and the viewing-distance check remain open on the TCL 55C8L.
 
 ### Milestone 3 — optional extensions
 

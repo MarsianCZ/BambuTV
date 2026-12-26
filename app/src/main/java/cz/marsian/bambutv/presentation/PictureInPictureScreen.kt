@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
@@ -20,9 +19,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
+import cz.marsian.bambutv.AppBackground
 import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.AppWarning
-import cz.marsian.bambutv.BambuGreen
+import cz.marsian.bambutv.AppAccent
 import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
 import cz.marsian.bambutv.presentation.camera.CameraPreview
@@ -58,6 +58,7 @@ internal fun PictureInPictureScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         CameraPreview(camera, owner, Modifier.fillMaxSize(), compact = true)
         val maxFontSize = minOf(maxWidth.value / 14f, maxHeight.value / 7f).coerceIn(8f, 17f).sp
+        val progressColor = if (state.progressFresh) AppAccent else AppText
         val telemetry = buildAnnotatedString {
             if (status.warning) {
                 withStyle(SpanStyle(color = AppWarning)) { append("⚠ ${status.printer}") }
@@ -65,7 +66,7 @@ internal fun PictureInPictureScreen(
                 append(status.printer)
             }
             append(" · ")
-            withStyle(SpanStyle(color = if (state.progressFresh) BambuGreen else AppText)) {
+            withStyle(SpanStyle(color = progressColor)) {
                 append(status.progress)
             }
             append(" · ${status.remaining}")
@@ -73,7 +74,7 @@ internal fun PictureInPictureScreen(
         BasicText(
             text = telemetry,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.78f))
+                .background(AppBackground.copy(alpha = 0.94f))
                 .padding(horizontal = 6.dp, vertical = 3.dp),
             style = MaterialTheme.typography.bodySmall.copy(
                 color = AppText,

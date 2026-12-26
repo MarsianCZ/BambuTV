@@ -45,13 +45,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import cz.marsian.bambutv.CinemaTheme
 import cz.marsian.bambutv.AppBackground
 import cz.marsian.bambutv.AppError
 import cz.marsian.bambutv.AppMuted
 import cz.marsian.bambutv.AppSurface
 import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.AppWarning
-import cz.marsian.bambutv.BambuGreen
+import cz.marsian.bambutv.AppAccent
 import cz.marsian.bambutv.data.session.PrinterSetup
 import cz.marsian.bambutv.data.camera.CameraPhase
 import cz.marsian.bambutv.data.printer.MqttPhase
@@ -60,6 +61,7 @@ import cz.marsian.bambutv.data.printer.SimulatorScenario
 import cz.marsian.bambutv.data.printer.TelemetrySource
 import cz.marsian.bambutv.data.session.PrinterSessionCoordinator
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
+import cz.marsian.bambutv.presentation.AppearanceSection
 import cz.marsian.bambutv.presentation.forOwner
 import cz.marsian.bambutv.presentation.DashboardState
 import cz.marsian.bambutv.presentation.FilamentDisplay
@@ -68,9 +70,16 @@ import cz.marsian.bambutv.presentation.dashboard
 import java.time.Instant
 
 @Composable
-internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: PrinterSetup, back: () -> Unit) {
+internal fun CameraProofScreen(
+    coordinator: PrinterSessionCoordinator,
+    setup: PrinterSetup,
+    theme: CinemaTheme,
+    selectTheme: suspend (CinemaTheme) -> Unit,
+    back: () -> Unit,
+) {
     val backFocus = remember { FocusRequester() }
     val simulatorFocus = remember { FocusRequester() }
+    val nextScenarioFocus = remember { FocusRequester() }
     val setupState by setup.state.collectAsState()
     val saved = setupState.saved
     var editing by remember(saved) { mutableStateOf(false) }
@@ -187,11 +196,15 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                     accessCode.edit { replace(0, length, "") }
                     if (simulating) coordinator.stopSimulator() else coordinator.startSimulator(scenario)
                 }) { Text(if (simulating) "Stop simulation" else "Start simulation") }
-                Button(modifier = Modifier.focusProperties { right = telemetryFocus }, onClick = {
-                    scenario = SimulatorScenario.entries[(scenario.ordinal + 1) % SimulatorScenario.entries.size]
-                    if (simulating) coordinator.startSimulator(scenario)
-                }) { Text("Next") }
+                Button(
+                    modifier = Modifier.focusRequester(nextScenarioFocus).focusProperties { right = telemetryFocus },
+                    onClick = {
+                        scenario = SimulatorScenario.entries[(scenario.ordinal + 1) % SimulatorScenario.entries.size]
+                        if (simulating) coordinator.startSimulator(scenario)
+                    },
+                ) { Text("Next") }
             }
+            AppearanceSection(theme, selectTheme)
         }
 
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,7 +250,10 @@ internal fun CameraProofScreen(coordinator: PrinterSessionCoordinator, setup: Pr
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Button(onClick = { showTelemetry = true }, modifier = Modifier.focusRequester(telemetryFocus)) {
+                Button(
+                    onClick = { showTelemetry = true },
+                    modifier = Modifier.focusRequester(telemetryFocus).focusProperties { left = nextScenarioFocus },
+                ) {
                     Text("Telemetry details")
                 }
                 if (owner.hasConfiguration && (!owner.mqttDesired || visibleMqtt.phase in setOf(MqttPhase.FAILED, MqttPhase.RECONNECTING))) {
@@ -430,13 +446,13 @@ private fun SetupField(
                             inputText = masked
                         },
                         textStyle = textStyle,
-                        cursorBrush = SolidColor(BambuGreen), keyboardOptions = options,
+                        cursorBrush = SolidColor(AppAccent), keyboardOptions = options,
                         onKeyboardAction = done, textObfuscationMode = TextObfuscationMode.Hidden,
                     )
                 } else {
                     BasicTextField(
                         state = state, modifier = modifier, textStyle = textStyle,
-                        cursorBrush = SolidColor(BambuGreen), keyboardOptions = options,
+                        cursorBrush = SolidColor(AppAccent), keyboardOptions = options,
                         onKeyboardAction = done, lineLimits = TextFieldLineLimits.SingleLine,
                     )
                 }

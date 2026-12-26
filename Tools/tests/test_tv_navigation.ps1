@@ -72,6 +72,67 @@ function Assert-KeepAwake([bool] $Expected, [switch] $Background) {
     }
 }
 
+function Assert-DashboardCamera($screen) {
+    $camera = $screen.SelectSingleNode('//node[@resource-id="dashboard_camera"]')
+    if (!$camera -or $camera.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+        throw 'Dashboard camera bounds were unavailable.'
+    }
+    $width = [int] $Matches[3] - [int] $Matches[1]
+    $height = [int] $Matches[4] - [int] $Matches[2]
+    if ($width -le 0 -or $height -le 0 -or $width * 9 -ne $height * 16) {
+        throw "Expected an exact 16:9 dashboard camera. Measured ${width}x${height}."
+    }
+}
+
+function Test-Appearance {
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+    Assert-DashboardCamera (Read-Screen)
+    Move-To 'Start simulation' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER
+    Start-Sleep -Seconds 6
+    $before = Read-Progress (Read-Screen)
+    Send-RemoteKey DPAD_LEFT DPAD_CENTER
+
+    # Start on Copper even when this test is run with an existing appearance preference.
+    $screen = Read-Screen
+    $appearance = $null
+    for ($step = 0; $step -lt 12 -and !$appearance; $step++) {
+        $appearance = $screen.SelectSingleNode('//node[@focused="true"]/descendant-or-self::node[starts-with(@text,"Appearance ")]')
+        if (!$appearance) {
+            Send-RemoteKey DPAD_DOWN
+            $screen = Read-Screen
+        }
+    }
+    if (!$appearance) { throw 'Appearance was not reachable by D-pad.' }
+    Send-RemoteKey DPAD_CENTER
+    Move-To 'Copper' DPAD_LEFT
+    Send-RemoteKey DPAD_CENTER
+    foreach ($theme in @('Iris', 'Coral', 'Glacier', 'Mint')) {
+        Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+        $screen = Read-Screen
+        Assert-Focus $screen $theme
+        Assert-Text $screen "Color theme $middleDot $theme"
+    }
+    Send-RemoteKey BACK
+    Assert-Focus (Read-Screen) "Appearance $middleDot Mint"
+    Send-RemoteKey BACK
+    $screen = Read-Screen
+    Assert-Focus $screen 'Setup & diagnostics'
+    Assert-DashboardCamera $screen
+    if ((Read-Progress $screen) -lt $before) { throw 'Selecting a theme restarted the simulation.' }
+
+    Restart-ToSetup
+    Move-To "Appearance $middleDot Mint"
+    Send-RemoteKey DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Mint'
+    Assert-Text $screen "Color theme $middleDot Mint"
+    Move-To 'Copper' DPAD_LEFT
+    Send-RemoteKey DPAD_CENTER BACK BACK
+    Write-Output 'All five themes, immediate D-pad selection, focus restoration, persistence and simulator continuity passed.'
+}
+
 function Test-KeepAwake {
     Invoke-TvAdb shell am force-stop --user current $app
     Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
@@ -226,15 +287,15 @@ function Assert-FloatingWindow([bool] $Expected) {
 
 function Test-FloatingMonitor {
     # Use AppOps only for the dedicated emulator fixture. Physical TVs use Settings.
-    $originalPip = ((Invoke-TvAdb shell appops get $app PICTURE_IN_PICTURE) -join ' ')
-    $originalOverlay = ((Invoke-TvAdb shell appops get $app SYSTEM_ALERT_WINDOW) -join ' ')
+    $originalPip = ((Invoke-TvAdb shell appops get --user current $app PICTURE_IN_PICTURE) -join ' ')
+    $originalOverlay = ((Invoke-TvAdb shell appops get --user current $app SYSTEM_ALERT_WINDOW) -join ' ')
     $pipMode = if ($originalPip -match '(?:PICTURE_IN_PICTURE|Default mode): (\w+)') { $Matches[1] } else { 'default' }
     $overlayMode = if ($originalOverlay -match 'SYSTEM_ALERT_WINDOW: (\w+)') { $Matches[1] } else { 'default' }
     $grantNotifications = $api -ge 33 -and
         -not (Invoke-TvAdb shell dumpsys package $app | Select-String 'POST_NOTIFICATIONS: granted=true')
     try {
-        Invoke-TvAdb shell appops set $app PICTURE_IN_PICTURE ignore
-        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW ignore
+        Invoke-TvAdb shell appops set --user current $app PICTURE_IN_PICTURE ignore
+        Invoke-TvAdb shell appops set --user current $app SYSTEM_ALERT_WINDOW ignore
         if ($grantNotifications) { Invoke-TvAdb shell pm grant $app android.permission.POST_NOTIFICATIONS }
         Invoke-TvAdb shell am force-stop --user current $app
         Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
@@ -246,7 +307,7 @@ function Test-FloatingMonitor {
         Send-RemoteKey BACK
         Assert-FloatingWindow $false
 
-        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW allow
+        Invoke-TvAdb shell appops set --user current $app SYSTEM_ALERT_WINDOW allow
         Send-RemoteKey DPAD_CENTER
         Assert-Text (Read-Screen) 'Stop floating monitor'
         Assert-FloatingWindow $false
@@ -263,13 +324,13 @@ function Test-FloatingMonitor {
 
         Send-RemoteKey HOME
         Assert-FloatingWindow $true
-        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW ignore
+        Invoke-TvAdb shell appops set --user current $app SYSTEM_ALERT_WINDOW ignore
         Assert-FloatingWindow $false
         Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
         Assert-Text (Read-Screen) 'Floating monitor'
         Assert-Text (Read-Screen) 'Stop floating monitor' -Absent
 
-        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW allow
+        Invoke-TvAdb shell appops set --user current $app SYSTEM_ALERT_WINDOW allow
         Move-To 'Floating monitor' DPAD_RIGHT
         Send-RemoteKey DPAD_CENTER
         Assert-Text (Read-Screen) 'Stop floating monitor'
@@ -287,8 +348,8 @@ function Test-FloatingMonitor {
         Write-Output 'Floating monitor permission guidance, D-pad controls, background continuity, revocation and cleanup passed.'
     } finally {
         Invoke-TvAdb shell am force-stop --user current $app
-        Invoke-TvAdb shell appops set $app PICTURE_IN_PICTURE $pipMode
-        Invoke-TvAdb shell appops set $app SYSTEM_ALERT_WINDOW $overlayMode
+        Invoke-TvAdb shell appops set --user current $app PICTURE_IN_PICTURE $pipMode
+        Invoke-TvAdb shell appops set --user current $app SYSTEM_ALERT_WINDOW $overlayMode
         if ($grantNotifications) { Invoke-TvAdb shell pm revoke $app android.permission.POST_NOTIFICATIONS }
     }
 }
@@ -368,7 +429,7 @@ function Assert-TelemetryDetails([string[]] $Expected) {
     }
     Send-RemoteKey BACK
     Assert-Focus (Read-Screen) 'Telemetry details'
-    Send-RemoteKey DPAD_LEFT DPAD_DOWN DPAD_RIGHT
+    Send-RemoteKey DPAD_LEFT
 }
 
 function Test-SimulatorNavigation {
@@ -388,6 +449,7 @@ function Test-SimulatorNavigation {
     Assert-Text $screen 'Extruder 0'
     Assert-Text $screen 'Extruder 1'
     Assert-Text $screen 'AMS 0'
+    Assert-DashboardCamera $screen
     Assert-Text $screen "Tray 2 $middleDot Not detected"
     if (-not ($screen.SelectNodes('//node/@text') | Where-Object Value -Match "^Tray \d+ \(active\) $middleDot ")) {
         throw 'Expected a resolved active filament on the dashboard.'
@@ -458,7 +520,9 @@ function Test-SimulatorNavigation {
             'Printer error' {
                 $alert = "Intervention required $middleDot Abnormal heatbed temperature"
                 Send-RemoteKey BACK
-                Assert-Text (Read-Screen) $alert
+                $alertScreen = Read-Screen
+                Assert-Text $alertScreen $alert
+                Assert-DashboardCamera $alertScreen
                 Send-RemoteKey DPAD_LEFT DPAD_CENTER DPAD_CENTER
                 $camera = Read-Screen
                 Assert-Focus $camera 'Show telemetry'
@@ -482,8 +546,16 @@ function Test-SimulatorNavigation {
                 )
                 $screen = Read-Screen
             }
-            'MQTT failure' { Assert-Text $screen 'Synthetic camera preview' }
-            'Camera unavailable' { Assert-Text $screen 'Simulated camera unavailable' }
+            { $_ -in 'Missing telemetry', 'MQTT failure', 'Camera unavailable' } {
+                Send-RemoteKey BACK
+                Assert-DashboardCamera (Read-Screen)
+                Send-RemoteKey DPAD_CENTER
+                Move-To 'Stop simulation'
+                Send-RemoteKey DPAD_RIGHT
+                $screen = Read-Screen
+                if ($scenario -eq 'Camera unavailable') { Assert-Text $screen 'Simulated camera unavailable' }
+                if ($scenario -eq 'MQTT failure') { Assert-Text $screen 'Synthetic camera preview' }
+            }
             'Camera interrupted' { Assert-Text $screen 'Simulated camera interrupted' }
             'Partial updates' {
                 Send-RemoteKey BACK
@@ -513,7 +585,9 @@ function Test-SimulatorNavigation {
             }
             'Health clearing' {
                 Send-RemoteKey BACK
-                Assert-Text (Read-Screen) $alert
+                $alertScreen = Read-Screen
+                Assert-Text $alertScreen $alert
+                Assert-DashboardCamera $alertScreen
                 Start-Sleep -Seconds 16
                 Assert-Text (Read-Screen) $alert -Absent
                 Send-RemoteKey DPAD_CENTER
@@ -540,7 +614,7 @@ function Test-SimulatorNavigation {
     Assert-Text $screen "AMS 0 $middleDot Tray 2 $middleDot Not detected"
     Send-RemoteKey BACK
     Assert-Focus (Read-Screen) 'Telemetry details'
-    Send-RemoteKey DPAD_LEFT DPAD_DOWN DPAD_RIGHT
+    Send-RemoteKey DPAD_LEFT
     Assert-TelemetryDetails @('Printer Wi-Fi  -63 dBm', 'Chamber light  On',
         "AMS 0 $middleDot Humidity  34% RH", "AMS 0 $middleDot Drying  1h 16m remaining")
     Write-Output 'All simulator scenarios were reachable by D-pad.'
@@ -565,6 +639,7 @@ try {
     Restart-ToSetup
     Assert-Text (Read-Screen) 'IP address or hostname'
     if (-not $RecoveryOnly) {
+        Test-Appearance
         Test-KeepAwake
         Test-SimulatorPip
         Test-FloatingMonitor
@@ -599,7 +674,9 @@ try {
     Assert-Text $screen 'Retry MQTT'
     Assert-Text $screen 'Disconnect MQTT'
     $appProcess = (Invoke-TvAdb shell pidof $app).Trim()
-    Send-RemoteKey BACK DPAD_LEFT DPAD_CENTER
+    Send-RemoteKey BACK
+    Assert-DashboardCamera (Read-Screen)
+    Send-RemoteKey DPAD_LEFT DPAD_CENTER
     Assert-Text (Read-Screen) "Camera reconnecting$([char]0x2026)"
     Send-RemoteKey BACK DPAD_RIGHT DPAD_CENTER
     Assert-Text (Read-Screen) 'Retry camera'

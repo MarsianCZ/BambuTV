@@ -11,7 +11,7 @@ BambuTV is intended to provide an at-a-glance view of an ongoing print from the 
 - Reported printer warnings and intervention alerts, print phase and speed, and chamber temperature where supported.
 - Full-screen camera view with optional telemetry, digital zoom and D-pad panning.
 - User-controlled keep-awake mode and a compact system picture-in-picture (PiP) monitor on supported Android 14+ TV devices, with Floating monitor as a fallback.
-- Remote-control navigation and a dark, readable, ten-foot interface.
+- Remote-control navigation, a fixed 16:9 dashboard camera and five dark Cinema color themes.
 - Local read-only monitoring for one printer. Compatibility with the target X2D and TCL television is pending.
 
 The initial release will focus on monitoring a single printer. Printer controls, notifications, multiple printers and historical statistics are potential extensions.
@@ -29,6 +29,8 @@ The initial release will focus on monitoring a single printer. Printer controls,
 ## Project status
 
 The app opens on the TV dashboard. Open **Full-screen camera** for an aspect-ratio-preserving view with a Select-controlled telemetry overlay. **Setup & diagnostics** provides saved printer setup, separate MQTT and camera retry and disconnect controls, and camera resolution and first-frame timing. Back returns to the dashboard and restores focus to the control that opened the screen.
+
+Open **Setup & diagnostics → Appearance** to select Copper (the default), Iris, Coral, Glacier or Mint with the D-pad. Each option previews its colors. Selecting a theme updates the app immediately and saves the choice across restarts. The dashboard fits its 16:9 camera viewport to the available space. Video keeps its source proportions.
 
 Select **Zoom** in the full-screen camera and use **+** or **−** to adjust magnification from 1× to 3× in 0.25× steps. Above 1×, select **Pan** and use the D-pad to move around the image. Select or Back ends panning and returns control to **Pan**. Use **Reset** to center the image at 1×. Back closes the zoom panel, then returns to the dashboard. Each visit to the full-screen camera starts centered at 1×.
 
@@ -79,7 +81,7 @@ With the debug app installed, run the remote-navigation regression on a dedicate
 .\Tools\tests\test_tv_navigation.ps1 -Serial emulator-5554
 ```
 
-The regression checks full-screen zoom and pan, the keep-awake flag, native PiP on supported images, and the Floating monitor fallback. Use `-CameraOnly` for the full-screen camera controls or `-FloatingOnly` for the Floating monitor checks in isolation. Use `-RecoveryOnly` to run the connection recovery and saved setup checks, including PiP dismissal during camera recovery on a compatible image. With an untrusted TLS fixture listening on a host loopback port, pass `-UntrustedTlsPort <port>` to verify that each channel stops on certificate rejection while the other continues retrying.
+The regression checks color theme selection and persistence, dashboard camera bounds across telemetry scenarios, full-screen zoom and pan, the keep-awake flag, native PiP on supported images, and the Floating monitor fallback. Use `-CameraOnly` for the full-screen camera controls or `-FloatingOnly` for the Floating monitor checks in isolation. Use `-RecoveryOnly` to run the connection recovery and saved setup checks, including PiP dismissal during camera recovery on a compatible image. With an untrusted TLS fixture listening on a host loopback port, pass `-UntrustedTlsPort <port>` to verify that each channel stops on certificate rejection while the other continues retrying.
 
 ## License
 

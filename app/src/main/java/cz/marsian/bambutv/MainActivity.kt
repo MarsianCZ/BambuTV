@@ -22,8 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.darkColorScheme
 import cz.marsian.bambutv.presentation.camera.CameraHost
 import cz.marsian.bambutv.presentation.camera.LocalCameraHost
 import cz.marsian.bambutv.presentation.MonitoringApp
@@ -51,20 +49,15 @@ class MainActivity : ComponentActivity() {
         keepAwake = savedInstanceState?.getBoolean("keepAwake") ?: false
         inPip = isInPictureInPictureMode
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = BambuGreen,
-                    onPrimary = AppBackground,
-                    background = AppBackground,
-                    surface = AppSurface,
-                    onSurface = AppText,
-                ),
-            ) {
+            val theme by app.theme.collectAsState()
+            Cinema(theme) {
                 val floating by app.floating.status.collectAsState()
                 CompositionLocalProvider(LocalCameraHost provides CameraHost(app.surfaces, this, surfaceGeneration)) {
                     MonitoringApp(
                         app.session.coordinator,
                         app.session.setup,
+                        theme = theme,
+                        selectTheme = app.appearance::select,
                         inPip = inPip,
                         pipAvailable = pipAvailable,
                         enterPip = ::enterMonitoringPip,

@@ -16,6 +16,7 @@
 - On the TCL, the launcher screensaver shortcut entered Ambient Mode with Floating monitor enabled. Android reported the dream as focused and holding the screen, with `mWakefulness=Dreaming` and `mStayOn=false`. Back returned to the launcher with the monitor still enabled. The automatic inactivity timer and Energy Saver standby remain unverified.
 - After a report of intermittent blank overlay video, the TextureView build was installed on the TCL. Captures several seconds apart confirmed advancing camera frames over Home and TCL Media Center, including after returning to the dashboard and backgrounding again. Gradle and the emulator Floating monitor regression passed with the rendering change.
 - Extended printing, live channel interruption, simultaneous foreground video playback, protected playback, live TV and active HDMI remain open for the integrated monitor.
+- On 2026-12-26, the user confirmed that Floating monitor works. The report did not separately establish duration, foreground playback compatibility or standby behavior.
 
 ## Connection recovery
 
@@ -33,7 +34,7 @@ The owner retains one desired state per channel. Manual retry invalidates pendin
 - The API 34 ARM64 Android TV emulator ran the simulator and D-pad navigation scenarios in an isolated Android user profile. With both loopback ports closed, the debug APK retried both channels. The regression checked nonoverlapping Media3 player lifetimes, navigation between views, background cancellation and foreground restart, and explicit disconnect during retry.
 - The recovery run also verified saved setup after relaunch, masked editing, simulator isolation, reconnection with the saved configuration, and confirmed deletion of the synthetic configuration. Inspected playback diagnostics contained no fixture credentials or credential-bearing URLs.
 - A localhost TLS fixture presented an untrusted synthetic certificate to one emulator channel at a time through ADB reverse. The fixture observed two rejected TLS connections in total, one per channel. Each terminal channel stopped retrying while the other channel continued its loopback retries.
-- A decoded RTSPS stream was unavailable as a controlled fixture. Successful decoded playback after an actual interruption and combined live recovery remain open.
+- A decoded RTSPS stream was unavailable as a controlled fixture during the earlier emulator regression. On 2026-12-26, the user confirmed successful automatic reconnection for both the camera and MQTT. The specific interruption conditions, device configuration, failure-isolation scenarios and recovery timings were not separately recorded.
 
 ### Real-printer and physical-TV checklist
 

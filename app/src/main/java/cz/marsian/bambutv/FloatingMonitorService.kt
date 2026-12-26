@@ -27,8 +27,6 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.darkColorScheme
 import cz.marsian.bambutv.presentation.PictureInPictureScreen
 import cz.marsian.bambutv.presentation.camera.CameraHost
 import cz.marsian.bambutv.presentation.camera.LocalCameraHost
@@ -200,7 +198,8 @@ class FloatingMonitorService : Service() {
                 val mqtt by coordinator.mqttState.collectAsState()
                 val host = CameraHost(app.surfaces, this@FloatingMonitorService)
                 CompositionLocalProvider(LocalCameraHost provides host) {
-                    MaterialTheme(colorScheme = darkColorScheme()) {
+                    val theme by app.theme.collectAsState()
+                    Cinema(theme) {
                         PictureInPictureScreen(camera, owner, mqtt.forOwner(owner).dashboard(Instant.now()))
                     }
                 }

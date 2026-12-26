@@ -33,6 +33,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import cz.marsian.bambutv.AppSurface
+import cz.marsian.bambutv.CameraMatte
 import cz.marsian.bambutv.AppMuted
 import cz.marsian.bambutv.AppText
 import cz.marsian.bambutv.R
@@ -75,7 +77,7 @@ internal fun CameraPreview(
     val host = LocalCameraHost.current
     val synthetic = owner.sourceMode == TelemetrySourceMode.SIMULATED && owner.foreground && owner.mqttDesired
     val viewport = if (zoom != null) modifier.clipToBounds() else modifier
-    Box(viewport.background(Color(0xFF080B0E)), contentAlignment = Alignment.Center) {
+    Box(viewport.background(CameraMatte), contentAlignment = Alignment.Center) {
         if (synthetic && owner.simulatorScenario != SimulatorScenario.CAMERA_UNAVAILABLE) {
             val image = Modifier.aspectRatio(SYNTHETIC_CAMERA_ASPECT_RATIO)
             SyntheticImage(if (zoom == null) image else image.graphicsLayer {
@@ -106,7 +108,7 @@ internal fun CameraPreview(
                 modifier = Modifier
                     .align(if (showSyntheticImage) Alignment.TopStart else Alignment.Center)
                     .padding(if (compact) 3.dp else 16.dp)
-                    .background(Color(0xEF111820), RoundedCornerShape(8.dp))
+                    .background(AppSurface.copy(alpha = .94f), RoundedCornerShape(8.dp))
                     .padding(horizontal = if (compact) 5.dp else 14.dp, vertical = if (compact) 2.dp else 9.dp),
                 color = if (showSyntheticImage) AppText else AppMuted,
                 style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleMedium,
