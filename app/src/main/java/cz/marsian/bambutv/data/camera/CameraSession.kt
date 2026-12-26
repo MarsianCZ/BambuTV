@@ -38,6 +38,7 @@ internal data class CameraSessionState(
     val phase: CameraPhase = CameraPhase.STOPPED,
     val diagnostic: String? = null,
     val resolution: String? = null,
+    val aspectRatio: Float? = null,
     val firstFrameMillis: Long? = null,
     val hasRenderedFrame: Boolean = false,
     val player: ExoPlayer? = null,
@@ -191,7 +192,10 @@ internal class Media3CameraSession(
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (attempt === current && videoSize.width > 0 && videoSize.height > 0) {
-                mutableState.value = mutableState.value.copy(resolution = "${videoSize.width} × ${videoSize.height}")
+                mutableState.value = mutableState.value.copy(
+                    resolution = "${videoSize.width} × ${videoSize.height}",
+                    aspectRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height,
+                )
             }
         }
 

@@ -67,6 +67,8 @@ This wireframe is illustrative; the layout and proportions are not final. Values
 
 - Maximize video area while preserving the original camera aspect ratio.
 - Toggle a minimal overlay (printer state, progress and remaining time) using the remote.
+- Open **Zoom** for 1×–3× digital magnification in 0.25× steps. **Pan** is available above 1× and uses repeated D-pad input while active. Select and Back finish panning with focus on **Pan**. **Reset** restores the centered 1× view. Back closes the panel before returning to the dashboard.
+- Keep zoom and pan local to each full-screen visit. Fit the source aspect ratio, then scale only the image and clamp each pan axis to the part of the scaled image extending beyond the viewport. The full-screen Media3 texture supports local transforms on the existing output surface, while telemetry and alerts stay fixed.
 - Show the leading fresh printer alert briefly on entry and when it changes, independent of the optional telemetry overlay.
 - Return to the dashboard with Back without requiring a new printer connection.
 - Show a meaningful error or loading state rather than a permanently frozen frame.
@@ -262,6 +264,8 @@ The dashboard, full-screen camera and diagnostics use the existing read-only MQT
 - [x] Implement independent camera and MQTT recovery, bounded retry delays, startup and stall detection, SUBACK deadlines and reconnect cancellation. See the [connection recovery record](session-lifecycle.md#connection-recovery).
 - [ ] Verify failure isolation and successful recovery with a decoded RTSPS stream and live MQTT telemetry on the target printer.
 - [x] Implement the dashboard, camera overlay and remote navigation with in-memory diagnostics setup and deterministic scenarios.
+- [x] Add full-screen-only digital zoom and D-pad panning. Verify scale, pan boundaries and reset in unit tests, and verify focus, telemetry, and decoded and simulated image transforms on the API 34 TV emulator.
+- [ ] Check zoom and pan with the TCL remote and decoded video on the target TCL 55C8L and X2D.
 - [x] Add persistent credential storage and startup connection. See the [session lifecycle record](session-lifecycle.md).
 - [x] Extend read-only reports and the simulator with job names, per-extruder and bed actual/target readings, and AMS filament details. Show additional supported readings in paginated diagnostics. See [field evidence and limitations](extended-telemetry.md).
 - [x] Add health reporting, speed and detailed stages, chamber temperature, AMS humidity and drying timer, printer Wi-Fi, fan levels and light states using the documented report interpretations. Exercise job and health deltas through scheduled simulator scenarios.

@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,6 +31,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -39,6 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Button
@@ -61,6 +68,9 @@ import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
 import cz.marsian.bambutv.presentation.camera.CameraPreview
 import cz.marsian.bambutv.presentation.camera.CameraProofScreen
+import cz.marsian.bambutv.presentation.camera.CameraViewport
+import cz.marsian.bambutv.presentation.camera.CameraZoom
+import cz.marsian.bambutv.presentation.camera.SYNTHETIC_CAMERA_ASPECT_RATIO
 import cz.marsian.bambutv.presentation.camera.cameraStatus
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -388,7 +398,11 @@ private fun FullCameraScreen(
     toggleOverlay: () -> Unit,
 ) {
     val overlayFocus = remember { FocusRequester() }
+    val zoomFocus = remember { FocusRequester() }
     var overlayFocused by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf(CameraZoom()) }
+    var zoomPanelOpen by remember { mutableStateOf(false) }
+    var panning by remember { mutableStateOf(false) }
     val alert = state.alert
     var showAlert by remember(alert) { mutableStateOf(alert != null) }
     LaunchedEffect(alert) {
@@ -398,8 +412,23 @@ private fun FullCameraScreen(
         }
     }
     LaunchedEffect(Unit) { overlayFocus.requestFocus() }
-    Box(Modifier.fillMaxSize()) {
-        CameraPreview(camera, owner, Modifier.fillMaxSize())
+    BackHandler(enabled = zoomPanelOpen) {
+        if (panning) {
+            panning = false
+        } else {
+            zoomPanelOpen = false
+            zoomFocus.requestFocus()
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val aspectRatio = if (owner.isSimulation) SYNTHETIC_CAMERA_ASPECT_RATIO else camera.aspectRatio
+        val viewport = aspectRatio?.let { CameraViewport(constraints.maxWidth, constraints.maxHeight, it) }
+        val displayedZoom = viewport?.let(zoom::clamp) ?: zoom.centered()
+        LaunchedEffect(viewport) {
+            if (viewport != null) zoom = zoom.clamp(viewport)
+        }
+        CameraPreview(camera, owner, Modifier.fillMaxSize(), zoom = displayedZoom)
         if (showAlert && alert != null) {
             AlertBanner(alert, Modifier.align(Alignment.TopCenter).padding(start = 32.dp, top = 62.dp, end = 32.dp))
         }
@@ -421,18 +450,107 @@ private fun FullCameraScreen(
                 Text("Remaining  ${state.remaining}", color = AppText, style = MaterialTheme.typography.titleMedium)
             }
         }
-        Button(
-            onClick = toggleOverlay,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(28.dp)
-                .focusRequester(overlayFocus).onFocusChanged { overlayFocused = it.isFocused },
-            colors = ButtonDefaults.colors(
-                containerColor = if (overlayFocused) BambuGreen else AppSurface,
-                contentColor = if (overlayFocused) AppBackground else AppText,
-                focusedContainerColor = BambuGreen,
-                focusedContentColor = AppBackground,
-            ),
+        Column(
+            Modifier.align(Alignment.BottomEnd).padding(28.dp).onPreviewKeyEvent { event ->
+                if (!panning) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown -> {
+                        if (event.type == KeyEventType.KeyDown && viewport != null) {
+                            val horizontal = when (event.key) {
+                                Key.DirectionLeft -> -1
+                                Key.DirectionRight -> 1
+                                else -> 0
+                            }
+                            val vertical = when (event.key) {
+                                Key.DirectionUp -> -1
+                                Key.DirectionDown -> 1
+                                else -> 0
+                            }
+                            zoom = zoom.panBy(horizontal, vertical, viewport)
+                        }
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (event.type == KeyEventType.KeyUp) panning = false
+                        true
+                    }
+                    else -> false
+                }
+            },
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.End,
         ) {
-            Text(if (showOverlay) "Hide telemetry" else "Show telemetry")
+            if (zoomPanelOpen) {
+                CameraZoomControls(
+                    zoom = zoom,
+                    panning = panning,
+                    changeZoom = { zoom = zoom.zoomBy(it, viewport) },
+                    startPan = { panning = true },
+                    reset = { zoom = CameraZoom() },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { zoomPanelOpen = !zoomPanelOpen },
+                    modifier = Modifier.focusRequester(zoomFocus),
+                ) {
+                    Text(if (zoomPanelOpen) "Close zoom" else "Zoom")
+                }
+                Button(
+                    onClick = toggleOverlay,
+                    modifier = Modifier.focusRequester(overlayFocus)
+                        .onFocusChanged { overlayFocused = it.isFocused },
+                    colors = ButtonDefaults.colors(
+                        containerColor = if (overlayFocused) BambuGreen else AppSurface,
+                        contentColor = if (overlayFocused) AppBackground else AppText,
+                        focusedContainerColor = BambuGreen,
+                        focusedContentColor = AppBackground,
+                    ),
+                ) {
+                    Text(if (showOverlay) "Hide telemetry" else "Show telemetry")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraZoomControls(
+    zoom: CameraZoom,
+    panning: Boolean,
+    changeZoom: (Int) -> Unit,
+    startPan: () -> Unit,
+    reset: () -> Unit,
+) {
+    val initialFocus = remember { FocusRequester() }
+    val focusZoomIn = remember { zoom.canZoomIn }
+    LaunchedEffect(Unit) { initialFocus.requestFocus() }
+    Column(
+        Modifier.background(AppBackground.copy(alpha = .94f), RoundedCornerShape(14.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.End,
+    ) {
+        if (panning) {
+            Text("Pan mode · Use the D-pad · Select or Back to finish", color = AppWarning)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = { changeZoom(-1) },
+                modifier = if (focusZoomIn) Modifier else Modifier.focusRequester(initialFocus),
+                enabled = zoom.canZoomOut,
+            ) {
+                Text("−", Modifier.semantics { contentDescription = "Zoom out" })
+            }
+            Text(zoom.label, color = AppText, style = MaterialTheme.typography.titleMedium)
+            Button(
+                onClick = { changeZoom(1) },
+                modifier = if (focusZoomIn) Modifier.focusRequester(initialFocus) else Modifier,
+                enabled = zoom.canZoomIn,
+            ) {
+                Text("+", Modifier.semantics { contentDescription = "Zoom in" })
+            }
+            Button(onClick = startPan, enabled = zoom.canZoomOut) { Text("Pan") }
+            Button(onClick = reset) { Text("Reset") }
         }
     }
 }

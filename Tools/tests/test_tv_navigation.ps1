@@ -6,7 +6,8 @@ param(
     [ValidateRange(1, 65535)]
     [int] $UntrustedTlsPort,
     [switch] $RecoveryOnly,
-    [switch] $FloatingOnly
+    [switch] $FloatingOnly,
+    [switch] $CameraOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -110,6 +111,66 @@ function Assert-Pip([bool] $Expected) {
         Start-Sleep -Milliseconds 500
     }
     throw "Expected BambuTV pinned task to be $Expected."
+}
+
+function Test-CameraZoom {
+    Invoke-TvAdb shell am force-stop --user current $app
+    Invoke-TvAdb shell am start --user current -W -n $activity | Out-Null
+    Move-To 'Start simulation' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER
+    Move-To 'Full-screen camera' DPAD_LEFT
+    Send-RemoteKey DPAD_CENTER
+    Assert-Focus (Read-Screen) 'Hide telemetry'
+    Send-RemoteKey DPAD_LEFT DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen '+'
+    $times = [char]0xD7
+    Assert-Text $screen "1$times"
+    $pan = $screen.SelectSingleNode('//node[@text="Pan"]')
+    if (!$pan -or $pan.SelectNodes('ancestor-or-self::node[@enabled="false"]').Count -eq 0) {
+        throw 'Pan should be disabled at 1x.'
+    }
+
+    Send-RemoteKey DPAD_CENTER DPAD_CENTER DPAD_RIGHT
+    $screen = Read-Screen
+    Assert-Text $screen "1.5$times"
+    Assert-Text $screen 'Remaining  1h 14m'
+    Assert-Focus $screen 'Pan'
+    $panHint = "Pan mode $middleDot Use the D-pad $middleDot Select or Back to finish"
+    Send-RemoteKey DPAD_CENTER DPAD_RIGHT DPAD_RIGHT DPAD_DOWN DPAD_DOWN DPAD_LEFT DPAD_UP
+    $screen = Read-Screen
+    Assert-Focus $screen 'Pan'
+    Assert-Text $screen $panHint
+    Send-RemoteKey DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Pan'
+    Assert-Text $screen $panHint -Absent
+    Send-RemoteKey DPAD_CENTER BACK
+    $screen = Read-Screen
+    Assert-Focus $screen 'Pan'
+    Assert-Text $screen $panHint -Absent
+
+    Move-To ([string][char]0x2212) DPAD_LEFT
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) "1.25$times"
+    Move-To 'Reset' DPAD_RIGHT
+    Send-RemoteKey DPAD_CENTER
+    Assert-Text (Read-Screen) "1$times"
+    Move-To '+' DPAD_LEFT
+    Send-RemoteKey DPAD_CENTER DPAD_RIGHT DPAD_CENTER DPAD_RIGHT DPAD_DOWN BACK BACK
+    Assert-Focus (Read-Screen) 'Zoom'
+    Send-RemoteKey DPAD_RIGHT DPAD_CENTER
+    $screen = Read-Screen
+    Assert-Focus $screen 'Show telemetry'
+    Assert-Text $screen 'Remaining  1h 14m' -Absent
+    Send-RemoteKey DPAD_CENTER BACK
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Assert-Text (Read-Screen) 'Zoom' -Absent
+    Send-RemoteKey DPAD_CENTER DPAD_LEFT DPAD_CENTER
+    Assert-Text (Read-Screen) "1$times"
+    Send-RemoteKey BACK BACK
+    Assert-Focus (Read-Screen) 'Full-screen camera'
+    Write-Output 'Camera zoom, pan exits, reset, reopen, telemetry toggle and D-pad focus passed.'
 }
 
 function Test-SimulatorPip {
@@ -497,12 +558,17 @@ try {
         Test-FloatingMonitor
         return
     }
+    if ($CameraOnly) {
+        Test-CameraZoom
+        return
+    }
     Restart-ToSetup
     Assert-Text (Read-Screen) 'IP address or hostname'
     if (-not $RecoveryOnly) {
         Test-KeepAwake
         Test-SimulatorPip
         Test-FloatingMonitor
+        Test-CameraZoom
         Test-SimulatorNavigation
     }
 

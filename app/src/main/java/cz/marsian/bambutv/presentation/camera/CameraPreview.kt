@@ -17,11 +17,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -39,6 +41,8 @@ import cz.marsian.bambutv.data.camera.CameraSessionState
 import cz.marsian.bambutv.data.printer.SimulatorScenario
 import cz.marsian.bambutv.data.session.PrinterSessionOwnerState
 import cz.marsian.bambutv.data.session.TelemetrySourceMode
+
+internal const val SYNTHETIC_CAMERA_ASPECT_RATIO = 16f / 9f
 
 internal fun cameraStatus(camera: CameraSessionState, owner: PrinterSessionOwnerState): String =
     if (owner.sourceMode == TelemetrySourceMode.SIMULATED) {
@@ -66,15 +70,26 @@ internal fun CameraPreview(
     owner: PrinterSessionOwnerState,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    zoom: CameraZoom? = null,
 ) {
     val host = LocalCameraHost.current
     val synthetic = owner.sourceMode == TelemetrySourceMode.SIMULATED && owner.foreground && owner.mqttDesired
-    Box(modifier.background(Color(0xFF080B0E)), contentAlignment = Alignment.Center) {
+    val viewport = if (zoom != null) modifier.clipToBounds() else modifier
+    Box(viewport.background(Color(0xFF080B0E)), contentAlignment = Alignment.Center) {
         if (synthetic && owner.simulatorScenario != SimulatorScenario.CAMERA_UNAVAILABLE) {
-            SyntheticImage(Modifier.aspectRatio(16f / 9f))
+            val image = Modifier.aspectRatio(SYNTHETIC_CAMERA_ASPECT_RATIO)
+            SyntheticImage(if (zoom == null) image else image.graphicsLayer {
+                scaleX = zoom.scale
+                scaleY = zoom.scale
+                translationX = zoom.x
+                translationY = zoom.y
+            })
         } else if (owner.sourceMode != TelemetrySourceMode.SIMULATED) {
             camera.player?.let { player ->
-                key(player, host.generation, compact) { CameraPlayer(camera, Modifier.fillMaxSize(), compact) }
+                val useTexture = compact || zoom != null
+                key(player, host.generation, useTexture) {
+                    CameraPlayer(camera, Modifier.fillMaxSize(), useTexture, zoom)
+                }
             }
         }
         if (owner.sourceMode == TelemetrySourceMode.SIMULATED || camera.phase != CameraPhase.PLAYING) {
@@ -104,7 +119,7 @@ internal fun CameraPreview(
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 @Composable
-private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier, compact: Boolean) {
+private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier, useTexture: Boolean, zoom: CameraZoom?) {
     val host = LocalCameraHost.current
     val player = requireNotNull(camera.player)
     val surfaceChanged = camera.onSurfaceChanged
@@ -112,18 +127,22 @@ private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier, compact
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            // Composite compact video and its translucent Compose overlay in the same window.
-            val view = if (compact) {
-                LayoutInflater.from(context).inflate(R.layout.compact_camera_player, null) as PlayerView
+            // A texture composites with overlays and supports local transforms without replacing the surface.
+            val view = if (useTexture) {
+                LayoutInflater.from(context).inflate(R.layout.texture_camera_player, null) as PlayerView
             } else PlayerView(context)
             view.apply {
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 isFocusable = false
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                if (compact) {
+                if (useTexture) {
                     textureObserver.view = view
                     player.addListener(textureObserver)
+                }
+                if (zoom != null) {
+                    clipChildren = false
+                    (videoSurfaceView?.parent as? ViewGroup)?.clipChildren = false
                 }
                 (videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -144,13 +163,20 @@ private fun CameraPlayer(camera: CameraSessionState, modifier: Modifier, compact
             host.surfaces.bind(host.token, view, player) {
                 (holder ?: video)?.let { surfaceChanged?.invoke(it, false) }
             }
-            if (compact) textureObserver.update()
+            if (useTexture) textureObserver.update()
+            if (zoom != null && video is TextureView) {
+                // Leave Media3's texture matrix (including video rotation) in place.
+                video.scaleX = zoom.scale
+                video.scaleY = zoom.scale
+                video.translationX = zoom.x
+                video.translationY = zoom.y
+            }
             if (host.surfaces.owns(view) && holder?.surface?.isValid == true) {
                 surfaceChanged?.invoke(holder, true)
             }
         },
         onRelease = { view ->
-            if (compact) {
+            if (useTexture) {
                 player.removeListener(textureObserver)
                 textureObserver.view = null
             }
